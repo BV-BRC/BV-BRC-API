@@ -18,7 +18,6 @@ var indexer = require('./routes/indexer')
 var adminRouter = require('./routes/adminRouter')
 var docRouter = require('./routes/documentation')
 var indexRouter = require('./routes/index')
-var distributedQueryRouter = require('./routes/distributedQueryRouter')
 var pkgJSON = require("./package.json");
 var sleep = require("sleep-promise");
 
@@ -231,9 +230,12 @@ app.use('/permissions/genome', [
   genomePermissionRouter
 ])
 
-app.use('/test/distributed-query', [
-  distributedQueryRouter
-])
+// routes/distributedQueryRouter.js (the /test/distributed-query development harness) is
+// deliberately NOT mounted. Its POST / ran arbitrary Solr queries against any configured
+// collection with no permission filter and no SolrQuerySanitizer, so an anonymous caller
+// could read private rows. The production data path does not use it (it calls
+// DistributedQueryManager directly from middleware/DistributedQuery.js). Do not re-mount
+// it on a reachable listener; tests/test-security/security-test-mount.spec.js pins this.
 
 app.use('/:dataType/', [
   dataTypeRouter

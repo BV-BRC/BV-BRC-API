@@ -1,5 +1,12 @@
 # Distributed Query Quick Start
 
+> **The `/test/distributed-query` endpoints below are no longer mounted** (removed
+> 2026-12-01). The query endpoint bypassed permission filtering and the Solr parameter
+> sanitizer, so it exposed private rows to anonymous callers. The production path uses
+> `DistributedQueryManager` from `middleware/DistributedQuery.js`; exercise it through the
+> normal `/:collection/` route with `x-distributed-query: true`. The examples are kept for
+> reference only.
+
 This guide gets you up and running with the distributed query system in 5 minutes.
 
 ## Prerequisites
