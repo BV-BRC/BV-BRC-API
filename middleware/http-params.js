@@ -85,6 +85,18 @@ module.exports = function (req, res, next) {
           return
         }
 
+        if (key === 'http_filename') {
+          // Client-chosen download filename. Consumed by lib/downloadFilename.js, which
+          // sanitises it and constrains the extension; never a header, never sent to Solr.
+          try {
+            req.downloadFilename = decodeURIComponent(parsed[key].replace(/\+/g, ' '))
+          } catch (e) {
+            debug(`ignoring undecodable http_filename: ${e.message}`)
+          }
+          delete parsed[key]
+          return
+        }
+
         if (key.match(/^http_filter_/)) {
           // Store query-planning hints for JoinResolution
           req.filterParams[key] = decodeURIComponent(parsed[key])

@@ -1,4 +1,5 @@
 const EventStream = require('event-stream')
+const { downloadFilename } = require('../lib/downloadFilename')
 
 function sanitize (val) {
   return val.replace(/;/g, '%3B').replace(/=/g, '%3D').replace(/&/g, '%26').replace(/,/g, '%2C')
@@ -68,7 +69,7 @@ module.exports = {
     // console.log(`media type csv, call_method: ${req.call_method}`)
 
     if (req.isDownload) {
-      res.attachment('BVBRC_' + req.call_collection + '.fasta')
+      res.attachment(downloadFilename(req, '.gff'))
     }
 
     if (req.call_method === 'stream') {
