@@ -1,4 +1,5 @@
 const EventStream = require('event-stream')
+const { downloadFilename } = require('../lib/downloadFilename')
 const LineWrap = require('../util/linewrap')
 const { getSequenceByHash, getSequenceDictByHash } = require('../util/featureSequence')
 const SEQUENCE_BATCH = 200
@@ -26,7 +27,7 @@ module.exports = {
   contentType: 'application/dna+jsonh+fasta',
   serialize: async function (req, res, next) {
     if (req.isDownload) {
-      res.attachment(`BVBRC_${req.call_collection}.fasta`)
+      res.attachment(downloadFilename(req, '.fasta'))
     }
 
     if (req.call_method === 'stream') {

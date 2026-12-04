@@ -25,6 +25,7 @@
  */
 
 const debug = require('debug')('p3api-server:media:dna-fasta')
+const { downloadFilename } = require('../lib/downloadFilename')
 const fastaGenomeFields = require('../lib/fastaGenomeFields')
 const LineWrap = require('../util/linewrap')
 const { streamWithBackpressure } = require('../util/streamWithBackpressure')
@@ -530,7 +531,7 @@ module.exports = {
 
   serialize: async function (req, res, next) {
     if (req.isDownload) {
-      res.attachment(`BVBRC_${req.call_collection}.fasta`)
+      res.attachment(downloadFilename(req, '.fasta'))
     }
 
     try {

@@ -9,12 +9,13 @@
  */
 
 const { streamWithBackpressure } = require('../util/streamWithBackpressure')
+const { downloadFilename } = require('../lib/downloadFilename')
 
 module.exports = {
   contentType: 'application/x-ndjson',
   serialize: function (req, res, next) {
     if (req.isDownload) {
-      res.attachment(`BVBRC_${req.call_collection}.ndjson`)
+      res.attachment(downloadFilename(req, '.ndjson'))
     }
 
     if (req.call_method === 'stream') {
