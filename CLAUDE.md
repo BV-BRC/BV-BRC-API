@@ -1863,6 +1863,16 @@ Every bug found in this feature produced a plausible-looking file with HTTP 200.
 
 `X-Source-Rows` / `X-Resolved` / `X-Result-Count` are set when resolution finishes, but a streaming download commits headers on the first `res.write`. **They therefore land only on empty downloads.** That is inherent: making them accurate *and* header-visible would require resolving the whole source set before writing a byte, i.e. the unbounded memory this feature avoids. Counts are always in `res.locals.crossSourceStats`, and empty results are logged. The user-visible path is `PLAN_DOWNLOAD_SSE_NOTIFICATIONS.md` — a **hard dependency**, also because a hidden-form POST cannot read response headers at all.
 
+### `http_target_filter` (target-side filter, 2026-12-08)
+
+An RQL filter on the TARGET records (e.g. only some segments' contigs). It's parsed against the
+target in `CrossCollectionSource`, restricted to filter operators (`TARGET_FILTER_FORBIDDEN`), and
+**pre-flighted with one `rows=0` target query through `internalQuery`** before streaming. That
+query is what applies `SolrQuerySanitizer` and the target permission filter, and it turns an
+unknown field into a 400 instead of an empty 200 mid-stream. The parsed fq rides to every
+`fetchByIds` as `extraFq`. Without the source params it's a 400. Values with spaces must be
+RQL-quoted (`%22M%3B%20medium%22`), or the `in()` handler splits them into separate terms.
+
 ### Allowlist
 
 `sp_gene.feature_id → genome_feature`, `genome.genome_id → genome_feature`, `genome.genome_id → genome_sequence`. Verified against the website's `DownloadFormats.js` `formatOverrides`. Extend via `crossCollectionDownload.allowedSources` in `p3api.conf`, not code.
