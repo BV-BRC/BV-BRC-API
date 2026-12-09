@@ -1,5 +1,6 @@
 const debug = require('debug')('p3api-server:ExpandingQuery')
 const Query = require('rql/query').Query
+const { rqlEncode, protectQuotedAngles } = require('./lib/rqlEncode')
 const Config = require('./config')
 const { httpsRequestUrl } = require('./util/http')
 const { internalQuery } = require('./lib/internalQuery')
@@ -93,7 +94,7 @@ async function getWorkspaceObject (id, opts) {
     R.push('NOT_A_VALID_ID')
   }
 
-  return R.map(encodeURIComponent)
+  return R.map(rqlEncode)
 }
 
 /**
@@ -207,8 +208,10 @@ var LazyWalk = exports.LazyWalk = function (term, opts) {
 // debug('stringified term: ', Query(term).toString());
 
   if (term && (typeof term === 'string')) {
-    // debug('TERM: ', term);
-    return encodeURIComponent(term)
+    // Strict encoding, not encodeURIComponent: this string is parsed AGAIN by the
+    // converter, and encodeURIComponent leaves `( ) ' ! *` bare, so a value's parentheses
+    // came back as RQL syntax (defect D1, Docs/RQL_VALUES.md).
+    return rqlEncode(term)
   }
 
   if (typeof term === 'boolean') {
@@ -321,7 +324,9 @@ var LazyWalk = exports.LazyWalk = function (term, opts) {
             // debug('call getWorkspaceObject(): ', term.args[0]);
             return getWorkspaceObject(term.args[0], opts).then(function (ids) {
               // debug('getWSObject: ', ids);
-              var out = '(' + ids.join(',') + ')'
+              // Encoded like every other value: these ids are parsed again, and a bare
+              // `|` or `(` in an id would be RQL syntax.
+              var out = '(' + ids.map(rqlEncode).join(',') + ')'
               // debug('out: ', out);
               return out
             }, function (err) {
@@ -332,7 +337,7 @@ var LazyWalk = exports.LazyWalk = function (term, opts) {
             // debug('call getWorkspaceObject(): ', term.args[0]);
             return getWorkspaceObject(term.args[0], opts).then(function (ids) {
               // debug('getWSObject: ', ids);
-              var out = '(' + ids.join(',') + ')'
+              var out = '(' + ids.map(rqlEncode).join(',') + ')'
               // debug('out: ', out);
               return out
             }, function (err) {
@@ -413,7 +418,7 @@ var ResolveQuery = exports.ResolveQuery = function (query, opts, clearCache) {
   // debug('ResolveQuery: ', query);
 
   if (typeof query === 'string') {
-    query = Query(query)
+    query = Query(protectQuotedAngles(query)) // D2: see lib/rqlEncode.js
   }
 
   // walk the parsed query and lazily resolve any subqueries/joins
@@ -435,7 +440,7 @@ var Walk = exports.Walk = function (term, expansions) {
   // debug('stringified term: ', Query(term).toString());
 
   if (term && (typeof term === 'string')) {
-    return encodeURIComponent(term)
+    return rqlEncode(term) // see LazyWalk
   }
 
   if (term && (typeof term === 'number')) {
@@ -479,7 +484,7 @@ exports.ExpandQuery = function (query, expansions) {
   // debug('ResolveQuery: ', query);
 
   if (typeof query === 'string') {
-    query = Query(query)
+    query = Query(protectQuotedAngles(query)) // D2: see lib/rqlEncode.js
   }
   // debug('Query: ', query);
   // walk the parsed query and lazily resolve any subqueries/joins
