@@ -78,7 +78,9 @@ module.exports = function (req, res, next) {
           return
         }
 
-        if (key.match(/^http_source_/)) {
+        // http_target_filter rides along with the source params: it only means anything
+        // in a cross-collection download, and CrossCollectionSource validates it there.
+        if (key.match(/^http_(source|target)_/)) {
           // Store cross-collection source params for CrossCollectionSource
           req.sourceParams[key] = decodeURIComponent(parsed[key])
           delete parsed[key]
