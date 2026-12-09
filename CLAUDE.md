@@ -1573,6 +1573,17 @@ The `lib/solrjs/` directory contains the inlined Solr client library (formerly t
 
 All `require('solrjs')` calls now use `require('../lib/solrjs')`. Do NOT add solrjs back to package.json.
 
+### RQL values: read `Docs/RQL_VALUES.md` before touching quoting or encoding
+
+That doc holds the client contract for quoting and encoding RQL values: two levels (value, then
+transport), always quote strings, and encode `! ' ( ) *` as well, beyond what
+`encodeURIComponent` does. It also lists four open server defects that break values containing
+parentheses, apostrophes, `&` or `<>` (D1: `ExpandingQuery` re-encodes with
+`encodeURIComponent`; D2: the `rql` lib turns `%3C`/`%3E` into operators; D3: `eq` and `in`
+emit values differently). And it records that `string_ci` fields (`product`, `gene`,
+`genome_name`) are **phrase**-matched via a word-delimiter analyzer, so `eq` can match longer
+values containing the phrase.
+
 ### RQL `terms()` operator
 
 The `terms(field,(val1,val2,...))` operator generates a Solr
