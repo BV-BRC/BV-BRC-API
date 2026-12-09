@@ -1584,6 +1584,10 @@ emit values differently). And it records that `string_ci` fields (`product`, `ge
 `genome_name`) are **phrase**-matched via a word-delimiter analyzer, so `eq` can match longer
 values containing the phrase.
 
+Wildcards are a separate value kind (Rule A5): unquoted `%2A`/`%3F`, one token, letters/digits only on
+`string_ci`. A quoted `"…*"` on `string_ci` silently ignores the `*`: it looks like a prefix
+search and isn't. Use `rqlPattern` for user-requested patterns, and never auto-detect `*` in data values.
+
 ### RQL `terms()` operator
 
 The `terms(field,(val1,val2,...))` operator generates a Solr

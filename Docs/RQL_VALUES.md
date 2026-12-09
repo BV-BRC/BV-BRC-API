@@ -1,6 +1,6 @@
 # RQL values: quoting and encoding rules
 
-**Status (2026-12-09):** the rules below are the **contract** clients should follow. The API does
+**Status (2026-12-09; wildcards added 2026-12-10):** the rules below are the **contract** clients should follow. The API does
 **not yet fully honour them**: four server-side defects (§7) still break some characters even
 when a client follows the rules exactly. §7 says which characters, and §8 gives workarounds
 until the fixes land. Evidence: §9. Worked examples: §6.
@@ -22,15 +22,17 @@ anyway". `(`, `)`, `,` and `&` mean different things at each level.
 
 ## 2. Level A: encoding a value
 
-**Rule A1. Quote every string value.** Wrap it in `%22` … `%22`, an encoded double quote.
+**Rule A1. Quote every literal string value.** Wrap it in `%22` … `%22`, an encoded double quote.
 
 Unquoted, a multi-word value is split into one term per word and ANDed:
 `eq(product,hypothetical%20protein)` becomes `product:hypothetical AND product:protein`. On
 exact-match fields (`string`, `string_ci`) that returns wrong rows, not an error. Quote even
 when the value has no space today: data changes.
 
-Numbers, booleans, dates and the wildcard `*` are not strings; don't quote them
-(`eq(genome_length,5000)`, `eq(sequence_id,*)`).
+Not quoted: numbers, booleans and dates (`eq(genome_length,5000)`), and **wildcard patterns**,
+which follow Rule A5 (`eq(gene,*)`, `eq(feature_type,%2ARNA)`). Quoting a pattern does not make it
+a quoted pattern. It turns the wildcard into a literal character, or on `string_ci` fields drops it
+silently (§6.9).
 
 **Rule A2. Percent-encode every byte except `A–Z a–z 0–9 - _ . ~`.**
 
@@ -39,10 +41,13 @@ This is **stricter than JavaScript's `encodeURIComponent`**, which leaves `! ' (
 operator call. Python's `urllib.parse.quote(s, safe='-_.~')` is the reference behaviour.
 
 ```js
-// JavaScript: the one value encoder every BV-BRC client should use
+// JavaScript: the value encoder every BV-BRC client should use for LITERAL values
+function rqlEncode (s) {
+  return encodeURIComponent(String(s))
+    .replace(/[!'()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase())
+}
 function rqlValue (s) {
-  return '%22' + encodeURIComponent(String(s))
-    .replace(/[!'()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase()) + '%22'
+  return '%22' + rqlEncode(s) + '%22'
 }
 
 const q = 'and(eq(genome_id,83332.12),eq(product,' + rqlValue('Enoyl-CoA hydratase (EC 4.2.1.17)') + '))'
@@ -52,16 +57,72 @@ const q = 'and(eq(genome_id,83332.12),eq(product,' + rqlValue('Enoyl-CoA hydrata
 ```python
 # Python: same output, byte for byte
 from urllib.parse import quote
+def rql_encode(s):
+    return quote(str(s), safe='-_.~')
 def rql_value(s):
-    return '%22' + quote(str(s), safe='-_.~') + '%22'
+    return '%22' + rql_encode(s) + '%22'
 ```
 
 **Rule A3. Lists are built from encoded values.**
 `in(field,(` + values.map(rqlValue).join(',') + `))`. The commas and parentheses of the list are
-RQL syntax and stay unencoded. Every comma inside a value is `%2C` because of A2.
+RQL syntax and stay unencoded. Every comma inside a value is `%2C` because of A2. A list may mix
+literals and patterns: `in(feature_type,(%2ARNA,%22CDS%22))` (§6.9).
 
 **Rule A4. Field names are not values.** Field names are plain identifiers
 (`[A-Za-z0-9_.]`); never quote or encode them.
+
+**Rule A5. Wildcard patterns are a separate kind of value, built on purpose.**
+`*` matches any run of characters and `?` exactly one. A pattern is sent **unquoted**, with the
+wildcards as `%2A` / `%3F` and every other byte encoded per A2. The limits come from Solr and the
+field type, and none produces an error, only wrong rows:
+
+- **A pattern is one token: no whitespace.** A multi-word prefix (`Histidine ammonia-lyase*`) can't
+  be expressed. Unquoted it returns 0; quoted it returns the plain phrase match, with the `*`
+  ignored (§6.9).
+- **On `string_ci` fields** (`product`, `gene`, `genome_name`) a pattern matches **within one
+  word part** of the analyzed value, so it must be letters, digits and wildcards only.
+  `lyase*` matches; `ammonia-lyase*` matches nothing.
+- **On `string` fields** (`feature_type`, `feature_id`, `patric_id`) the pattern is matched
+  against the **whole value, case-sensitively**: `%2ARNA` finds tRNA and rRNA, and `%2Arna` finds nothing.
+  Punctuation is fine: `PATRIC.83332.12.NC_000962.CDS.1%2A` works.
+- **A literal `*` or `?`** is sent with `rqlValue()` (quoted). That matches literally on
+  `string` fields. On `string_ci` fields a literal `*` **cannot be searched**: the analyzer
+  strips it, so `"precorrin-5*"` and `"precorrin-5"` match the same rows.
+
+Build patterns with a separate helper that refuses what can't work, instead of letting the
+query silently match the wrong rows:
+
+```js
+function rqlPattern (s, { fieldType } = {}) {
+  s = String(s)
+  if (!/[*?]/.test(s)) throw new Error('rqlPattern: no * or ?; use rqlValue() for a literal value')
+  if (/\s/.test(s)) throw new Error('rqlPattern: a pattern cannot contain whitespace')
+  if (fieldType === 'string_ci' && /[^A-Za-z0-9*?]/.test(s)) {
+    throw new Error('rqlPattern: on a string_ci field punctuation makes a pattern match nothing')
+  }
+  return s.split(/([*?])/).map((p) => p === '*' ? '%2A' : p === '?' ? '%3F' : rqlEncode(p)).join('')
+}
+// rqlPattern('*RNA') -> %2ARNA        rqlPattern('lyase*', { fieldType: 'string_ci' }) -> lyase%2A
+```
+
+```python
+import re
+def rql_pattern(s, field_type=None):
+    s = str(s)
+    if not re.search(r'[*?]', s): raise ValueError('no * or ?; use rql_value() for a literal value')
+    if re.search(r'\s', s): raise ValueError('a pattern cannot contain whitespace')
+    if field_type == 'string_ci' and re.search(r'[^A-Za-z0-9*?]', s):
+        raise ValueError('on a string_ci field punctuation makes a pattern match nothing')
+    return ''.join('%2A' if p == '*' else '%3F' if p == '?' else rql_encode(p)
+                   for p in re.split(r'([*?])', s))
+```
+
+**Don't auto-detect wildcards in the general encoder.** Values that come from data (facet
+buckets, grid cells, selections) contain literal asterisks (`Proposed precorrin-5*
+(C1)-methyltransferase`); guessing "contains `*` → pattern" would silently turn them into
+wildcards. Choose `rqlValue` or `rqlPattern` from what the user asked for. Interactive tools where
+a person types the pattern, such as the CLI, may auto-detect *their input*, still applying
+`rqlPattern`'s checks.
 
 ## 3. Level B: carrying the RQL to the server
 
@@ -120,8 +181,11 @@ What a client must send at level A, and whether the API currently gets the value
 | `:` colon | `%3A` | ✔ (9 rows = 8 exact + 1 containing the phrase, §4) | ✔ | |
 | `(` `)` parentheses | `%28` `%29` | ✘ 400 | ✘ 0 rows | D1 |
 | `'` apostrophe | `%27` | ✘ 400, or **matches every row** if unquoted | ✘ 400 | D1 |
-| `*` asterisk | `%2A` | ✘ | ✘ | D1 |
-| `!` | `%21` | ✘ (same mechanism) | ✘ | D1 |
+| `*` as a wildcard (unquoted pattern, A5) | `%2A` | ✔ | ✔ | |
+| `?` as a wildcard (unquoted pattern, A5) | `%3F` | ✔ | ✔ | |
+| literal `*` / `?`, `string` field (quoted) | `%2A` / `%3F` | ✔ matches literally | ✔ | |
+| literal `*`, `string_ci` field | n/a | ✘ not searchable: the analyzer strips it | ✘ | schema |
+| `!` | `%21` | ✘ 400 `Illegal character in query string encountered !` | ✘ | D1 |
 | `&` ampersand | `%26` | ✘ 400 | ✘ 400 | D3 |
 | `<` `>` | `%3C` `%3E` | ✘ becomes a comparison | ✘ | D2 |
 | `=` alone | `%3D` | untested: every real `=` value found also had parentheses | untested | |
@@ -180,7 +244,7 @@ rqlValue('Arsenite/antimonite:H+ antiporter ArsB')
 between the client and Solr the value travels in a form-encoded request, where a bare `+` is
 read as a space.
 
-### 6.5 Numbers, ranges and wildcards are not quoted
+### 6.5 Numbers, ranges and wildcards are not quoted (wildcards in detail: §6.9)
 
 ```
 and(eq(taxon_lineage_ids,1763),eq(genome_status,Complete),eq(contigs,1))     genome: 1,048
@@ -251,12 +315,43 @@ url += '&http_target_filter=' + encodeURIComponent(targetRql)
 
 All three measured transports returned **44** for this query.
 
+### 6.9 Wildcards
+
+Measured on alpha 2026-12-10 against `genome_feature`; H37Rv (`83332.12`) scope unless noted.
+
+| query | rows | what it shows |
+|---|---|---|
+| `eq(gene,%2A)` | 3,381 | `*` alone = "has a value" |
+| `eq(gene,%22%2A%22)` | 0 | quoted, it is a literal asterisk |
+| `eq(feature_type,%2ARNA)` | 98 | suffix pattern on a `string` field |
+| `eq(feature_type,%2Arna)` | 0 | `string` fields are case-sensitive, patterns included |
+| `eq(feature_type,%3FRNA)` | 95 | `?` = one character (tRNA, rRNA) |
+| `eq(feature_type,%22%3FRNA%22)` | 0 | quoted, `?` is literal |
+| `eq(feature_id,PATRIC.83332.12.NC_000962.CDS.1%2A)` | 1,075 | punctuation is fine in a `string`-field pattern |
+| `in(feature_type,(%2ARNA,%22CDS%22))` | 8,454 | a pattern and a literal in one list (= 98 + 8,356) |
+| `eq(product,lyase%2A)` | 25 | one word-part prefix on `string_ci` |
+| `eq(product,ammonia-lyase%2A)` | 0 | punctuation in a `string_ci` pattern matches nothing |
+
+The trap, collection-wide (`product`, no genome scope):
+
+| value | unquoted | quoted |
+|---|---|---|
+| `Histidine*` | 42,048,341 | 42,048,197 |
+| `Histidine ammonia-lyase*` | **0** | **1,087,947** |
+| `Histidine ammonia-lyase` (no `*`) | 1,088,492 | 1,087,947 |
+
+Quoted, `Histidine ammonia-lyase*` returns **exactly** the count of the plain phrase: the `*` is
+stripped by the `string_ci` analyzer and does nothing. It looks like a working prefix search and
+isn't, so don't offer it as one, and don't offer it as a workaround for anything. Unquoted, the
+value has spaces, so it is not a pattern at all (A5).
+
 ## 7. Known server-side defects (to be fixed)
 
 **D1. `ExpandingQuery` re-encodes values with `encodeURIComponent`.**
 `RQLQueryParser` passes every query through `ExpandingQuery.ResolveQuery`, which parses the RQL,
 re-serializes it, and then the converter parses it again. The re-serializer (`LazyWalk` /
-`Walk`) encodes string values with `encodeURIComponent`. That leaves `( ) ' ! *` bare, so a
+`Walk`) encodes string values with `encodeURIComponent`. That leaves `( ) ' ! *` bare (`*` is
+harmless here, a wildcard either way; the other four are RQL syntax or illegal), so a
 correctly sent `%28EC 4.3.1.7%29` reaches the second parse as `(EC 4.3.1.7)`, an operator call:
 `400 unknown operator %22Ethanolamine…`. An unquoted value with an apostrophe produced a query
 matching **every document** (8,973,890,028 features). As a download, that streams the
@@ -309,6 +404,7 @@ values:
 | ampersand | `Penicillin-insensitive transglycosylase (EC 2.4.2.-) & transpeptidase PBP-1C` | 400 in every form |
 | `=>` | `Inhibitor of vertebrate c-type lysozyme, periplasmic => Ivy` | `eq` 400; `in` became `gt(…)`, 0 rows |
 | semicolon | `Small Subunit Ribosomal RNA; ssuRNA; SSU rRNA` | 12 (12) in every form |
+| `!` | `hypothetical! protein` (constructed) | 400 `Illegal character in query string encountered !` |
 | colon | `FIG006045: Sigma factor, ECF subfamily` | 9: the 8 exact plus one longer product containing the phrase (§4) |
 
 The harness that produced this will become a regression test when the fixes land.
