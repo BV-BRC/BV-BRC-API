@@ -1,9 +1,9 @@
 # RQL values: quoting and encoding rules
 
 **Status (2026-12-09):** the rules below are the **contract** clients should follow. The API does
-**not yet fully honour them**: four server-side defects (§6) still break some characters even
-when a client follows the rules exactly. §6 says which characters, and §7 gives workarounds
-until the fixes land. Evidence: §8.
+**not yet fully honour them**: four server-side defects (§7) still break some characters even
+when a client follows the rules exactly. §7 says which characters, and §8 gives workarounds
+until the fixes land. Evidence: §9. Worked examples: §6.
 
 Read this before building RQL in any client: website, CLI, scripts, Copilot tooling. Most
 "RQL quoting" problems come from mixing up the two independent levels below.
@@ -73,15 +73,18 @@ RQL syntax and stay unencoded. Every comma inside a value is `%2C` because of A2
 | **HTML form field** `rql=` (`application/x-www-form-urlencoded`; the website's hidden-form downloads) | field value `encodeURIComponent(rql)`; the browser then form-encodes the field again | form decode + one explicit decode (`routes/dataType.js`), then the RQL parser |
 
 Same RQL string, four transports. The level-A encoding inside it is identical in every case.
+Verified: the examples in §6 return identical counts as a URL query, an rqlquery body and a form
+field.
 
-Common mistakes:
+Common mistakes. Both are a 400, and the message depends on what got doubled:
 
 - **Copying a form request's wire bytes into `curl --data`** with the rqlquery content type sends
-  the form's extra level along, so a `%22` arrives as `%2522`. The API answers `400 Illegal
-  character in query string`. For curl, send the RQL string itself with
+  the form's extra level along. A whole RQL string encoded twice gives `400 Query Syntax Error:
+  unknown operator %2Ceq`. If only the value escapes are doubled (`%22` arriving as `%2522`), the
+  query reaches Solr and fails as a raw Solr parse error. For curl, send the RQL string itself:
   `-H 'Content-Type: application/rqlquery+x-www-form-urlencoded' --data-binary '<rql>'`.
-- **Encoding the RQL string again** for the query string or rqlquery body decodes to a single
-  opaque token, usually `400 Unknown converter` or `Illegal character`.
+- **Encoding the RQL string again** for a URL query string fails the same way:
+  `400 Query Syntax Error: unknown operator %2Ceq`.
 
 ## 4. What "equality" means depends on the field type
 
@@ -104,7 +107,7 @@ or use a `string`-typed field where one exists.
 ## 5. Character reference
 
 What a client must send at level A, and whether the API currently gets the value to Solr intact
-(✔ works today; ✘ broken today, §6 has the defect, §7 the workaround). Counts were checked on
+(✔ works today; ✘ broken today, §7 has the defect, §8 the workaround). Counts were checked on
 `product` (`string_ci`), so ✔ means "correct phrase-match rows" as defined in §4.
 
 | character in the value | encoded as | `eq(f,"…")` today | `in(f,("…"))` today | defect |
@@ -126,7 +129,129 @@ What a client must send at level A, and whether the API currently gets the value
 | `%` percent | `%25` | untested | untested | D3 |
 | non-ASCII (`ü`, `株`) | UTF-8 bytes, `%C3%BC` | untested; expected to work | untested | |
 
-## 6. Known server-side defects (to be fixed)
+## 6. Worked examples
+
+Every count here was measured on alpha (2026-12-09). Counts drift as data changes; the point is
+the shape of each query and the relationships between the counts. All string values are built
+with `rqlValue()` from §2.
+
+### 6.1 One value with a space and a comma
+
+```js
+const rql = 'and(eq(genome_id,83332.12),eq(product,' + rqlValue('Transcriptional regulator, AcrR family') + '))'
+// and(eq(genome_id,83332.12),eq(product,%22Transcriptional%20regulator%2C%20AcrR%20family%22))
+```
+
+`genome_feature`: **44 rows.** The same value unquoted,
+`eq(product,Transcriptional%20regulator%2C%20AcrR%20family)`, returns **51**: it becomes one term
+per word, ANDed, and matches products that merely contain all four words (Rule A1).
+
+### 6.2 A list of values containing semicolons and spaces
+
+```js
+const segments = ['M; medium', 'S RNA', 'L; large']
+const rql = 'in(segment,(' + segments.map(rqlValue).join(',') + '))'
+// in(segment,(%22M%3B%20medium%22,%22S%20RNA%22,%22L%3B%20large%22))
+```
+
+`genome_sequence`: **268 rows**, exactly the sum of the three single-value queries
+(`eq(segment,%22M%3B%20medium%22)` 105, `…%22S%20RNA%22` 63, `…%22L%3B%20large%22` 100). The list's
+commas and parentheses are RQL syntax and stay bare; the `;` and spaces inside values are
+encoded (Rule A3).
+
+### 6.3 Several string conditions
+
+```
+and(eq(genome_id,511145.12),eq(feature_type,CDS),eq(annotation,PATRIC),eq(gene,%22lacZ%22))
+```
+
+`genome_feature`: **1 row**, lacZ in E. coli K-12. A single-word value doesn't need quotes today,
+but quoting it costs nothing and keeps one code path for every value.
+
+### 6.4 Punctuation that works today
+
+```js
+rqlValue('Arsenite/antimonite:H+ antiporter ArsB')
+// %22Arsenite%2Fantimonite%3AH%2B%20antiporter%20ArsB%22
+```
+
+`and(eq(genome_id,511145.12),eq(product,%22Arsenite%2Fantimonite%3AH%2B%20antiporter%20ArsB%22))`:
+**4 rows.** `/`, `:` and `+` are all fine when encoded. `+` in particular must be `%2B`: somewhere
+between the client and Solr the value travels in a form-encoded request, where a bare `+` is
+read as a space.
+
+### 6.5 Numbers, ranges and wildcards are not quoted
+
+```
+and(eq(taxon_lineage_ids,1763),eq(genome_status,Complete),eq(contigs,1))     genome: 1,048
+and(between(genome_length,4000000,4500000),eq(taxon_lineage_ids,1763))       genome: 43,441
+and(eq(genome_id,83332.12),eq(feature_type,CDS),eq(annotation,PATRIC),eq(gene,*))
+                                                                    genome_feature: 1,682 of 4,367 CDS
+```
+
+`eq(field,*)` means "has a value". `between(f,a,b)` is inclusive at both ends. **Prefer `between`
+over `gt`/`lt`/`ge`/`le` for now:** those four have their inclusive and exclusive brackets
+swapped (`gt` behaves as ≥, `ge` as >). A fix is planned; `between`, with `*` for an open end
+(`between(f,a,*)`), means the same before and after it.
+
+### 6.6 Phrase matching on `string_ci` (read §4 first)
+
+```
+eq(genome_name,%22Mycobacterium%20tuberculosis%20H37Rv%22)      genome: 7 rows
+```
+
+The 7 are the 3 genomes named exactly `Mycobacterium tuberculosis H37Rv`, **plus**
+`… H37Rv-1`, `… H37Rv (Broad)`, `… H37Rv-ku` and `… H37Rv [PRJNA218189]`. The query is correctly
+encoded; `genome_name` is phrase-matched. For an exact name, filter the returned rows client-side
+(`row.genome_name === name`), or select by `genome_id` once you know it.
+
+### 6.7 Parentheses: broken today, and the workaround
+
+```js
+rqlValue('Ethanolamine ammonia-lyase heavy chain (EC 4.3.1.7)')
+// %22Ethanolamine%20ammonia-lyase%20heavy%20chain%20%28EC%204.3.1.7%29%22
+```
+
+Correctly encoded, but `eq(product,…)` returns **400** today, as a URL query, an rqlquery body or a
+form field alike (defect D1, §7). Leaving the parentheses bare, as `encodeURIComponent` does, is
+also a 400. Until D1 is fixed, send a **Solr-format** query, which skips RQL:
+
+```bash
+curl -X POST 'https://www.bv-brc.org/api/genome_feature/' \
+  -H 'Accept: application/json' \
+  -H 'Content-Type: application/solrquery+x-www-form-urlencoded' \
+  --data 'q=genome_id:(83332.12 OR 511145.12 OR 208964.12)&fq=product:%22Ethanolamine%20ammonia-lyase%20heavy%20chain%20%28EC%204.3.1.7%29%22&rows=25'
+```
+
+**2 rows**, correct. Inside a Solr phrase, only `"` and `\` need a backslash escape.
+
+### 6.8 The same query over each transport
+
+Using the RQL from 6.1 (`RQL='and(eq(genome_id,83332.12),eq(product,%22Transcriptional%20regulator%2C%20AcrR%20family%22))'`):
+
+```bash
+# URL query string: as-is
+curl -H 'Accept: application/json' "https://www.bv-brc.org/api/genome_feature/?$RQL&limit(25)"
+
+# rqlquery POST body: as-is
+curl -X POST -H 'Accept: application/json' \
+  -H 'Content-Type: application/rqlquery+x-www-form-urlencoded' \
+  --data-binary "$RQL&limit(25)" 'https://www.bv-brc.org/api/genome_feature/'
+```
+
+```js
+// HTML form field (the website's hidden-form downloads): encode the RQL once; the browser
+// form-encodes the field again when it submits.
+input.name = 'rql'
+input.value = encodeURIComponent(rql)
+
+// Inside a URL parameter (http_target_filter, once that ships): encode the RQL once
+url += '&http_target_filter=' + encodeURIComponent(targetRql)
+```
+
+All three measured transports returned **44** for this query.
+
+## 7. Known server-side defects (to be fixed)
 
 **D1. `ExpandingQuery` re-encodes values with `encodeURIComponent`.**
 `RQLQueryParser` passes every query through `ExpandingQuery.ResolveQuery`, which parses the RQL,
@@ -158,7 +283,7 @@ needs a separate decision.
 `http_target_filter` (cross-collection downloads) calls the converter directly and skips
 `ExpandingQuery`, so D1 does not affect it; D2 and D3 do.
 
-## 7. Workarounds until the fixes land
+## 8. Workarounds until the fixes land
 
 - **Solr-format queries skip RQL entirely** and handle every character:
   `POST` with `Content-Type: application/solrquery+x-www-form-urlencoded` and a body like
@@ -168,7 +293,7 @@ needs a separate decision.
   the right rows today only because it cancels the D1 decode; it breaks as soon as D1 is fixed.
 - **Quote everything (A1).** That alone removes the over-matching and the match-everything case.
 
-## 8. Evidence
+## 9. Evidence
 
 Measured on alpha 2026-12-09 with real `genome_feature.product` values from H37Rv (83332.12),
 E. coli K-12 (511145.12) and P. aeruginosa PAO1 (208964.12), comparing the API's count with the
@@ -188,11 +313,11 @@ values:
 
 The harness that produced this will become a regression test when the fixes land.
 
-## 9. For API developers
+## 10. For API developers
 
 - **Never re-encode a value with `encodeURIComponent`** when building RQL server-side; use the
   A2 encoder.
-- **Emit values into Solr one way** (§6 D3) and test new operators with values containing
+- **Emit values into Solr one way** (§7 D3) and test new operators with values containing
   `( ) ' & " , :` and a space. A string-equality test on a plain word proves nothing.
 - **Assert against data, not strings.** Every defect above has an operator that emits
   plausible-looking Solr. Count the rows.
