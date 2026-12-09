@@ -25,6 +25,7 @@ module.exports = function (req, res, next) {
 
   if (req._parsedUrl.query) {
     var parsed = {}
+    let blocked = false
     if (typeof req._parsedUrl.query === 'string') {
       var q = req._parsedUrl.query
       q.split('&').forEach(function (qp) {
@@ -34,10 +35,26 @@ module.exports = function (req, res, next) {
         // Validate parameter name to prevent XSS
         if (!isValidParameterName(paramName)) {
           console.warn(`[SECURITY] Blocked invalid parameter name: ${paramName.substring(0, 50)}`)
-          return // Skip this parameter
+          blocked = true
+          return
         }
 
         parsed[paramName] = parts[1] || ''
+      })
+    }
+
+    // Refuse, never skip. A GET query string carrying RQL has no `=`, so the WHOLE RQL
+    // expression is the "parameter name" here. Skipping it dropped the client's filter and
+    // the request continued with none: q=*:*, every row in the collection. A bare `'`, which
+    // encodeURIComponent leaves unencoded, was enough. Measured 2026-12-09: a GenomeGroup path
+    // containing an apostrophe returned all 17,143,789 genomes; a product value with one
+    // returned all 8.97B features. The message deliberately does not echo the input (the
+    // reason this check exists).
+    if (blocked) {
+      return res.status(400).json({
+        status: 400,
+        message: 'The query contains characters that must be percent-encoded: < > " \' ; ' +
+          '(e.g. \' as %27). See Docs/RQL_VALUES.md in the BV-BRC API for the encoding rules.'
       })
     }
 

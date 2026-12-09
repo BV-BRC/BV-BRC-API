@@ -1,9 +1,11 @@
 # RQL values: quoting and encoding rules
 
-**Status (2026-12-09; wildcards added 2026-12-10):** the rules below are the **contract** clients should follow. The API does
-**not yet fully honour them**: four server-side defects (§7) still break some characters even
-when a client follows the rules exactly. §7 says which characters, and §8 gives workarounds
-until the fixes land. Evidence: §9. Worked examples: §6.
+**Status (2026-12-09; wildcards 2026-12-10; server fixes 2026-12-11):** the rules below are the
+**contract** clients should follow. The server defects that broke some characters even for
+clients following the rules (§7) are **fixed in the API**: alpha once that change is deployed,
+production after the alpha → master merge. **Detect it:** `GET /capabilities` lists
+`rql_strict_values` on a fixed API. Without it, §8 has the workarounds. Evidence: §9. Worked
+examples: §6. Verify a deployment with `node scripts/verify-rql-values.js <api-url>`.
 
 Read this before building RQL in any client: website, CLI, scripts, Copilot tooling. Most
 "RQL quoting" problems come from mixing up the two independent levels below.
@@ -124,6 +126,35 @@ wildcards. Choose `rqlValue` or `rqlPattern` from what the user asked for. Inter
 a person types the pattern, such as the CLI, may auto-detect *their input*, still applying
 `rqlPattern`'s checks.
 
+**Rule A6. Workspace group paths (`GenomeGroup()`, `FeatureGroup()`): encode strictly, never
+quote.** The argument is a workspace path, not a field value. The API decodes it once and sends
+it to the Workspace service, so quotes would become part of the path.
+
+```js
+'in(genome_id,GenomeGroup(' + rqlEncode(path) + '))'     // rqlEncode from §2, NOT rqlValue
+'in(feature_id,FeatureGroup(' + rqlEncode(path) + '))'
+```
+
+- **Encode the slashes** (`%2F`). The parser turns bare slash-separated text into a list.
+- **Use the strict encoder, not `encodeURIComponent`.** A bare `(` `)` mis-parses the path, and
+  a bare `'` makes the server refuse the query.
+- **Every mistake is silent.** A group lookup that fails yields an empty result by design, so
+  a wrong encoding looks like an empty group, not an error.
+
+Measured 2026-12-09 against real groups (219, 8, 3 and 1 members, with names containing a space,
+`#`, leading and trailing spaces, and `|`):
+
+| how the path is sent | result |
+|---|---|
+| `rqlEncode(path)`, unquoted | ✔ exact member count |
+| `encodeURIComponent(path)`, unquoted | ✔ for these names; ✘ for names with `( ) '` (see below) |
+| quoted `%22…%22` | ✘ 0 rows, HTTP 200 |
+| slashes left bare | ✘ 0 rows, HTTP 200 |
+
+With `encodeURIComponent`, a path containing `(` `)` gives 0 rows (the path is mis-parsed). One
+containing `'` returned **every genome in the collection** (17,143,789) on an unfixed API. A
+fixed API answers 400 instead (D6, §7).
+
 ## 3. Level B: carrying the RQL to the server
 
 | where the RQL travels | what the client sends | server-side decoding |
@@ -167,9 +198,10 @@ or use a `string`-typed field where one exists.
 
 ## 5. Character reference
 
-What a client must send at level A, and whether the API currently gets the value to Solr intact
-(✔ works today; ✘ broken today, §7 has the defect, §8 the workaround). Counts were checked on
-`product` (`string_ci`), so ✔ means "correct phrase-match rows" as defined in §4.
+What a client must send at level A, and whether the value reaches Solr intact on an API **with
+the §7 fixes** (`rql_strict_values`). The last column names the defect that broke it before.
+Verified against Solr-format ground truth on real `product` values (`string_ci`, so ✔ means
+"correct phrase-match rows" as defined in §4).
 
 | character in the value | encoded as | `eq(f,"…")` today | `in(f,("…"))` today | defect |
 |---|---|---|---|---|
@@ -179,18 +211,18 @@ What a client must send at level A, and whether the API currently gets the value
 | `/` slash | `%2F` | ✔ | ✔ | |
 | `+` plus | `%2B` | ✔ | ✔ | |
 | `:` colon | `%3A` | ✔ (9 rows = 8 exact + 1 containing the phrase, §4) | ✔ | |
-| `(` `)` parentheses | `%28` `%29` | ✘ 400 | ✘ 0 rows | D1 |
-| `'` apostrophe | `%27` | ✘ 400, or **matches every row** if unquoted | ✘ 400 | D1 |
+| `(` `)` parentheses | `%28` `%29` | ✔ (was 400) | ✔ (was 0 rows) | D1 |
+| `'` apostrophe | `%27` | ✔ (was 400) | ✔ (was 400) | D1; a **bare** `'` is D6 |
 | `*` as a wildcard (unquoted pattern, A5) | `%2A` | ✔ | ✔ | |
 | `?` as a wildcard (unquoted pattern, A5) | `%3F` | ✔ | ✔ | |
 | literal `*` / `?`, `string` field (quoted) | `%2A` / `%3F` | ✔ matches literally | ✔ | |
-| literal `*`, `string_ci` field | n/a | ✘ not searchable: the analyzer strips it | ✘ | schema |
-| `!` | `%21` | ✘ 400 `Illegal character in query string encountered !` | ✘ | D1 |
-| `&` ampersand | `%26` | ✘ 400 | ✘ 400 | D3 |
-| `<` `>` | `%3C` `%3E` | ✘ becomes a comparison | ✘ | D2 |
+| literal `*`, `string_ci` field | n/a | ✘ not searchable: the analyzer strips it | ✘ | schema (not a defect) |
+| `!` | `%21` | ✔ (was 400 `Illegal character … !`) | ✔ | D1 |
+| `&` ampersand | `%26` | ✔ (was 400) | ✔ (was 400) | D3 |
+| `<` `>` | `%3C` `%3E` | ✔ (was turned into a comparison) | ✔ | D2 |
 | `=` alone | `%3D` | untested: every real `=` value found also had parentheses | untested | |
-| `"` double quote | `%22` inside the quotes | ✘ untested; unescaped today | ✘ | D3 |
-| `%` percent | `%25` | untested | untested | D3 |
+| `"` double quote | `%22` inside the quotes | ✔ escaped as `\"` (offline tests) | ✔ | D3 |
+| `%` percent | `%25` | ✔ (offline tests) | ✔ | D3 |
 | non-ASCII (`ü`, `株`) | UTF-8 bytes, `%C3%BC` | untested; expected to work | untested | |
 
 ## 6. Worked examples
@@ -269,16 +301,17 @@ The 7 are the 3 genomes named exactly `Mycobacterium tuberculosis H37Rv`, **plus
 encoded; `genome_name` is phrase-matched. For an exact name, filter the returned rows client-side
 (`row.genome_name === name`), or select by `genome_id` once you know it.
 
-### 6.7 Parentheses: broken today, and the workaround
+### 6.7 Parentheses (fixed API), and the workaround for older ones
 
 ```js
 rqlValue('Ethanolamine ammonia-lyase heavy chain (EC 4.3.1.7)')
 // %22Ethanolamine%20ammonia-lyase%20heavy%20chain%20%28EC%204.3.1.7%29%22
 ```
 
-Correctly encoded, but `eq(product,…)` returns **400** today, as a URL query, an rqlquery body or a
-form field alike (defect D1, §7). Leaving the parentheses bare, as `encodeURIComponent` does, is
-also a 400. Until D1 is fixed, send a **Solr-format** query, which skips RQL:
+On an API with the §7 fixes (`rql_strict_values`), `eq(product,…)` and `in(product,(…))` return
+the correct **2 rows**. On an older API both fail (400 or 0 rows; defect D1). Leaving the
+parentheses bare, as `encodeURIComponent` does, mis-parses the value on any API. For an older
+API, send a **Solr-format** query, which skips RQL:
 
 ```bash
 curl -X POST 'https://www.bv-brc.org/api/genome_feature/' \
@@ -345,7 +378,7 @@ stripped by the `string_ci` analyzer and does nothing. It looks like a working p
 isn't, so don't offer it as one, and don't offer it as a workaround for anything. Unquoted, the
 value has spaces, so it is not a pattern at all (A5).
 
-## 7. Known server-side defects (to be fixed)
+## 7. Server-side defects (fixed 2026-12-11)
 
 **D1. `ExpandingQuery` re-encodes values with `encodeURIComponent`.**
 `RQLQueryParser` passes every query through `ExpandingQuery.ResolveQuery`, which parses the RQL,
@@ -356,39 +389,70 @@ correctly sent `%28EC 4.3.1.7%29` reaches the second parse as `(EC 4.3.1.7)`, an
 `400 unknown operator %22Ethanolamine…`. An unquoted value with an apostrophe produced a query
 matching **every document** (8,973,890,028 features). As a download, that streams the
 whole collection.
-*Fix:* re-encode with the A2 encoder, or skip the round trip when there is nothing to expand.
+**Fixed:** `LazyWalk`/`Walk` and the join and workspace-group id lists re-encode with the strict
+encoder (`lib/rqlEncode.js`). *Correction:* the "matches every document" case was not D1. It is
+D6 below.
 
 **D2. The `rql` library turns `%3C` / `%3E` into comparison operators** before tokenizing (FIQL
 shorthand), even inside quotes. `periplasmic => Ivy` became `gt(…)`. A value containing `<` or
 `>` cannot currently be expressed.
-*Fix:* protect quoted values from that rewrite before handing the string to the parser.
+**Fixed:** before each parse, `<` `>` inside a quoted value are swapped for private-use
+placeholders the parser ignores, and restored when the value is emitted. Outside quotes nothing
+changes, so the shorthand still works. Limitation: a value that also contains an encoded `"` can
+shift the quote pairing.
 
 **D3. `eq`/`ne` and `in` emit values differently into the Solr query.**
 `eq` leaves the value percent-encoded (`product:"hypothetical%20protein"`), which is correct only
 where Solr URL-decodes the request body. `in` emits the decoded text raw, so a literal `&` in a
 value splits the Solr request (400), and `%` / `+` are at risk. Neither escapes a `"` or `\`
 inside the quotes.
-*Fix:* emit every value one way: decoded, Lucene-escaped inside the quotes (`\"`, `\\`), and
-transport-encoded once by the Solr client.
+**Fixed:** one emission helper for `eq`, `ne` and `in`. A quoted value becomes a phrase with
+`\` and `"` escaped; an unquoted token is unchanged. Both are transport-encoded once.
 
 **D4 (behaviour, not a defect). Unquoted multi-word `eq` is an AND of words.** Kept for
 compatibility; Rule A1 avoids it. Changing it would alter results for existing clients and
 needs a separate decision.
 
-`http_target_filter` (cross-collection downloads) calls the converter directly and skips
-`ExpandingQuery`, so D1 does not affect it; D2 and D3 do.
+**D5. The join resolver double-encoded `genome()` filters.** `findJoins` handed on the
+filter still transport-encoded, and every consumer encoded it again. So
+`genome(eq(host_name,"Homo sapiens"))` was counted against a literal `Homo%20sapiens` and
+matched nothing. A count of 0 leaves the join to Solr unchecked, so such filters **bypassed the
+too-broad refusal and the taxonomic rewrite**. An 806-genome join measured on alpha was never
+rewritten. With D3 encoding every quoted value, every quoted `genome()` value would have hit this.
+**Fixed:** `findJoins` form-decodes the filter it extracts. Verified: the same join is now
+rewritten to `{!terms}`, with the correct count.
 
-## 8. Workarounds until the fixes land
+**D6. A bare `< > " ' ;` in a GET query dropped the whole filter.** `middleware/http-params.js`
+has an XSS guard on query-string parameter names. RQL in a GET query string has no `=`, so the
+whole expression is the "name". The guard skipped it and the request ran with **no filter**:
+`q=*:*`. A bare `'` (which `encodeURIComponent` leaves) was enough. This is what produced
+"matched all 8,973,890,028 features" and "every genome" for a group path. **Fixed:** the API now
+answers 400, asking for percent-encoding, and does not echo the input.
+
+`http_target_filter` calls the converter directly and skips `ExpandingQuery`, so D1 never
+affected it. It gets the D2 and D3 fixes like everything else.
+
+## 8. Workarounds on an API without the fixes
 
 - **Solr-format queries skip RQL entirely** and handle every character:
   `POST` with `Content-Type: application/solrquery+x-www-form-urlencoded` and a body like
   `q=*:*&fq=product:%22Enoyl-CoA%20hydratase%20%28EC%204.2.1.17%29%22` (form-encoded; Lucene
   rules apply inside the quotes). Verified: correct count for the parenthesised example.
-- **Do not double-encode parentheses** to get past D1. `in(f,("…%2528…"))` happens to return
-  the right rows today only because it cancels the D1 decode; it breaks as soon as D1 is fixed.
+- **Do not double-encode parentheses** to get past D1. `in(f,("…%2528…"))` returned the right
+  rows only because it cancelled the D1 decode, and it **breaks on a fixed API**. Check
+  `/capabilities` for `rql_strict_values` instead.
 - **Quote everything (A1).** That alone removes the over-matching and the match-everything case.
 
 ## 9. Evidence
+
+The tables below are the **before** measurements, on alpha without the §7 fixes. After them
+(2026-12-11, a local API with the fixes against the production cluster),
+`scripts/verify-rql-values.js` passed **every** check:
+- all 11 character classes matched Solr-format ground truth for both `eq` and `in`;
+- wildcards were unchanged;
+- the 806-genome `genome()` join was counted correctly and rewritten to `{!terms}`.
+
+The same script against unfixed alpha reports 7 failures.
 
 Measured on alpha 2026-12-09 with real `genome_feature.product` values from H37Rv (83332.12),
 E. coli K-12 (511145.12) and P. aeruginosa PAO1 (208964.12), comparing the API's count with the
@@ -414,6 +478,6 @@ The harness that produced this will become a regression test when the fixes land
 - **Never re-encode a value with `encodeURIComponent`** when building RQL server-side; use the
   A2 encoder.
 - **Emit values into Solr one way** (§7 D3) and test new operators with values containing
-  `( ) ' & " , :` and a space. A string-equality test on a plain word proves nothing.
+  `( ) ' & " , : < >` and a space, and run `scripts/verify-rql-values.js` against a deployment. A string-equality test on a plain word proves nothing.
 - **Assert against data, not strings.** Every defect above has an operator that emits
   plausible-looking Solr. Count the rows.
