@@ -45,6 +45,8 @@ process.send = process.send || function(){}
 // Resolve hiddenPublicTaxa (no-op unless configured) before accepting traffic, so the
 // cache file, if any, is loaded before the first request is filtered.
 require('./lib/hiddenTaxa').start()
+// RQL range operator semantics: legacy swapped brackets unless configured strict.
+require('./lib/solrjs/rql').setStrictRangeOperators((config.get('rql') || {}).strictRangeOperators === true)
 
 const listener  = app.listen(config.get('http_port') || 3001, function(){
   console.log(`Listening on port ${listener.address().port}`)

@@ -230,6 +230,15 @@ const defaults = {
   // subtree is known. Set cacheFile so a restart starts with the last resolved list.
   // Example (alpha): { roots: [197911, 197912, 197913, 1511083],
   //                    cacheFile: '/path/hidden-taxa.json' }   -- the influenza genera.
+  // RQL range operators. false (default) keeps the legacy SWAPPED brackets: gt is >=,
+  // ge is >, lt is <=, le is <. true makes them correct. Leave false until clients that
+  // rely on the swap (the website's single-bound search filters) send between() for
+  // inclusive bounds; then switch on and pm2 reload. GET /capabilities lists
+  // rql_strict_range when on. See Docs/RQL_RANGE_OPERATORS.md.
+  rql: {
+    strictRangeOperators: false
+  },
+
   hiddenPublicTaxa: {
     roots: [],
     cacheFile: null,

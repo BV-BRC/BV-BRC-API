@@ -1576,6 +1576,17 @@ Wildcards are a separate value kind (Rule A5): unquoted `%2A`/`%3F`, one token, 
 `string_ci`. A quoted `"…*"` on `string_ci` silently ignores the `*`: it looks like a prefix
 search and isn't. Use `rqlPattern` for user-requested patterns, and never auto-detect `*` in data values.
 
+### RQL range operators: legacy brackets are SWAPPED, fix is config-gated
+
+`gt`/`ge`/`lt`/`le` (and the FIQL `>` `>=` `<` `<=`) have emitted swapped Solr brackets since the
+upstream solrjs days: `gt` behaves as ≥, `ge` as >, `lt` as ≤, `le` as <. `between()` is correct.
+The fix is behind `rql.strictRangeOperators` (default **false** = legacy), because the website's
+inclusive filters depend on the swap. Clients move inclusive bounds to `between(f,x,*)` /
+`between(f,*,x)` first, since that is right in either mode. Then the switch goes on and `/capabilities`
+lists `rql_strict_range`. **API-internal code must use `between()` for range bounds**, never
+`gt`/`lt`, so the switch cannot move it. Full plan: `Docs/RQL_RANGE_OPERATORS.md`. Live check:
+`node scripts/verify-range-operators.js <base> --expect=strict|legacy`.
+
 ### RQL `terms()` operator
 
 The `terms(field,(val1,val2,...))` operator generates a Solr
