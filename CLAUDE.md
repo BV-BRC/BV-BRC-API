@@ -1134,6 +1134,41 @@ refresh, when `test.config.spec.js` also failed — that one passes now). `test-
 `ECONNREFUSED` without one. `npx eslint` reports 56 pre-existing errors on the files touched
 here; that count is unchanged by the refresh.
 
+## Connection hygiene: Solr pool, nginx, shutdown (2026-12-10)
+
+Found by polling alpha across `pm2 restart`/`reload` and reading nginx's error log.
+
+- **Solr agent idle timeout (`web.js`).** HAProxy (`haproxy.theseed.org`) closes idle
+  client connections after `timeout http-keep-alive 10s`; the agent had no idle expiry,
+  so it reused sockets HAProxy was closing → `Error Querying SOLR: ... socket hang up`.
+  The agent now gets `timeout: SOLR_AGENT_IDLE_TIMEOUT_MS` (default 4000, env override;
+  a `timeout` in the agent config wins). **Keep it below HAProxy's value.** Node applies it
+  only to free sockets; it does not abort in-flight requests (verified).
+  `maxFreeScokets` in the defaults was a typo Node ignored, and `0` would not have
+  disabled pooling anyway; removed.
+- **One retry on a reset reused socket (`lib/solrjs`).** ECONNRESET/EPIPE with
+  `req.reusedSocket` → retried once on a fresh socket, in `query`/`get`/`getSchema` and
+  stream pages. Never for a fresh socket, a timeout, or an HTTP status. Before this a reset
+  **stream page ended the download silently after the header doc: HTTP 200, no rows.**
+- **`keepAliveTimeout` 65s (`app.js`)**, above nginx's default 60s upstream keepalive, so
+  nginx never reuses a connection Node is closing (`upstream prematurely closed` /
+  `reset by peer` in nginx's log). `headersTimeout` = keepAliveTimeout + 1s.
+- **Graceful shutdown (`app.js`).** On SIGINT/SIGTERM/'shutdown': close the listener,
+  close idle connections, let in-flight requests finish, exit; forced after
+  `shutdown_grace_ms` (30s). Before, an in-flight request was cut off at once (verified
+  against a 3s stub-Solr request). **pm2's default `kill_timeout` is 1.6s**, so deployments
+  need `kill_timeout` > the grace (tracked `default_pm2_config.js` sets 35000; alpha's
+  untracked pm2 config must too). The `draining` flag in app.js is still never set.
+- **The Solr error log no longer prints credentials.** It logged the full Solr URL
+  (`user:password@host`) and the whole query (~1 MB with hiddenPublicTaxa); now
+  `sanitizeUrl()` and truncation to 2000 chars.
+
+**Not explained yet:** after both `restart` and `reload` on alpha, nginx logged 28s of
+`connect() failed (111: Connection refused)` on :13001 although the new workers were
+running, then requests hung 40–60s; ~40s stalls also occur in steady state. The startup
+timing one-liner and timestamped pm2 logs are the next step. Gate for the above:
+`tests/test-util/test.solrStaleSocket.spec.js` (9 tests, offline; 6 fail before).
+
 ## Outbound request timeouts — both gaps now closed
 
 The recurring failure mode in this codebase is an **outbound HTTP call with no deadline**. A
