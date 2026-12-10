@@ -208,4 +208,25 @@ describe('hiddenPublicTaxa', function () {
       assert.throws(() => makeState({ roots: ROOTS, collections: { genome: 'owner' } }), /field must be/)
     })
   })
+
+  // The dedup in normalizeIds was quadratic (indexOf per id). On the real ~131k-id
+  // influenza subtree it blocked each worker ~30s at startup (before listen) and again
+  // when the startup refresh returned. 12s on a laptop before the fix, ~15ms after.
+  describe('subtree size', function () {
+    it('builds state for a 150k-id subtree quickly, deduplicated, order kept', function () {
+      const ids = []
+      for (let i = 0; i < 150000; i++) ids.push(String(1000000 + i))
+      const withDupes = ids.concat(ids.slice(0, 1000))
+      const t0 = Date.now()
+      const s = makeState({ roots: ROOTS, taxonIds: withDupes })
+      const ms = Date.now() - t0
+      assert.isBelow(ms, 1000, `makeState took ${ms}ms`)
+      assert.equal(s.taxonIds.length, 150000)
+      assert.equal(s.taxonIdSet.size, 150000)
+    })
+
+    it('drops duplicates and keeps first-seen order before sorting', function () {
+      assert.deepEqual(makeState({ roots: [3, 1, 3, 2, 1] }).roots, ['3', '1', '2'])
+    })
+  })
 })
