@@ -90,7 +90,7 @@ at their specific position, and at least two bugs this year came from getting th
 
 ```
   http-params          http_* query params → headers
-  auth                 p3-user token validation → req.user
+  auth                 bv-brc-auth token validation → req.user
   PublicDataTypes      which collections skip permission filtering
        │
   genbankCollectionGuard   reject GenBank on non-genome collections (400)
