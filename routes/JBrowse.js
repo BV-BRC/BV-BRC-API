@@ -2932,7 +2932,8 @@ router.get('/genome/:id/features/:seq_accession', [
     var st = 'between(start,' + start + ',' + end + ')'
     var en = 'between(end,' + start + ',' + end + ')'
 
-    var over = 'and(lt(start,' + start + '),gt(end,' + end + '))'
+    // between() rather than lt/gt: inclusive under either range-operator mode
+    var over = 'and(between(start,*,' + start + '),between(end,' + end + ',*))'
     if (req.query && req.query['reference_sequences_only']) {
       req.call_collection = 'genome_sequence'
 
