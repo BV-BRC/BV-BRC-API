@@ -5,6 +5,7 @@ const debug = require('debug')('p3api-server:middleware/APIMethodHandler')
 const http = require('http')
 const Web = require('../web');
 const { isDocVisible } = require('../lib/permissionFilter')
+const { solrErrorMessage } = require('../lib/solrErrorMessage')
 
 var solrAgent = Web.getSolrAgent();
 
@@ -124,8 +125,11 @@ function querySOLR (req, res, next) {
       } else if (results.grouped) {
         res.results = results
       } else if (results.error) {
+        // Full detail to the log; a short JSON message to the client. This used to send the
+        // whole Solr error object as text/html: Java classes, internal shard URLs, and for
+        // some parse errors a kilobytes-long grammar dump. See lib/solrErrorMessage.js.
         console.error(`[${(new Date()).toISOString()}] ${req.url}`, req.headers, results)
-        res.status(400).send('A Database Error Occured:\n\t' + JSON.stringify(results.error, null, 4))
+        res.status(400).json({ status: 400, message: `Query rejected by the search backend: ${solrErrorMessage(results.error)}` })
         return
       } else {
         res.results = []
