@@ -44,7 +44,6 @@
     "pino": "^6.2.1",
     "postcss-cli": "^9.0.1",
     "redis": "^2.8.0",
-    "request-promise": "4.2.2",
     "rql": "^0.3.3",
     "sleep-promise": "^9.1.0",
     "temp": "^0.8.3",
