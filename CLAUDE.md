@@ -987,8 +987,8 @@ fixable from this repo**:
 | warning | comes from | ours? |
 |---|---|---|
 | ~~`nodemailer@1.11.0`, `mailcomposer@2.1.0`, `buildmail@2.0.0`~~ | ~~`p3-user`'s pinned nodemailer 1.x~~ | **cleared** by the p3-user repin |
-| ~~`bson@0.2.22`~~ | ~~`p3-user` → `^0.2.17`~~ | **cleared** — p3-user dropped mongodb/bson |
-| `request-promise@4.2.2` | **root** (`routes/genomePermissionRouter.js` + tests) | yes, but needs porting to `axios` |
+| ~~`bson@0.2.22`~~ | ~~`p3-user` → `^0.2.17`~~ | **cleared** — p3-user is no longer installed at all (#298, `bv-brc-auth`) |
+| ~~`request-promise@4.2.2`~~ | ~~**root** (`routes/genomePermissionRouter.js` + tests)~~ | **cleared** — ported to `axios` (#299) |
 | `rimraf@3.0.2` | `@mapbox/node-pre-gyp`, `flat-cache`, `temp`, `utile` | no |
 | `@humanwhocodes/*` | `eslint@7` | no — see below |
 | `eslint@7.32.0` | direct devDep | blocked, see below |
@@ -1020,8 +1020,17 @@ The dependency pin now points at **`BV-BRC/BV-BRC-UserManagement`**, not the old
 cleared the largest remaining cluster here: `npm audit` **53 → 47**, criticals **11 → 6**.
 
 Gone from the tree entirely: `bson@0.2.22`, `mailcomposer@2.1.0`, `buildmail@2.0.0`, and the
-nested `nodemailer@1.11.0` / `ejs@2.5.9` / `nconf@0.6.9` copies. p3-user dropped its
-`mongodb` dependency, which is what took `bson` with it. Total package count 1191 → 1106.
+nested `nodemailer@1.11.0` / `ejs@2.5.9` / `nconf@0.6.9` copies. Total package count 1191 → 1106.
+(An earlier version of this note said p3-user had dropped `mongodb`. It had not —
+UserManagement still declares `mongodb`/`dactic`/`dactic-store-mongodb`, and that tree was
+the source of 3 of the 5 criticals still present in December.)
+
+**Superseded 2026-12-10 by #298: the API no longer depends on `p3-user` at all.** Token code
+was factored out into `BV-BRC/BV-BRC-Auth` (`bv-brc-auth`, pinned by SHA in `package.json`),
+a config-free library whose only dependencies are `debug`, `promised-io` and `uuid`.
+`middleware/auth.js` requires `bv-brc-auth/validateToken`. Everything below about p3-user's
+`validateToken.js` describes code that now lives in `bv-brc-auth`; the SigningSubject
+check-before-fetch, http(s)-only signer, 64 KiB cap and 15 s timeout all carried over.
 
 **The local `validateToken.js` patch is obsolete — do not re-apply it.** The old note here
 said the Cloudflare User-Agent fix lived in `node_modules/p3-user/validateToken.js` and had to
@@ -1114,15 +1123,14 @@ than merging.
 
 ### Baseline test expectations
 
-Two failures are **pre-existing on pristine alpha** — do not treat them as regressions:
+One failure is **pre-existing on pristine alpha** — do not treat it as a regression:
 
 - `tests/test-util/test.fastaHeaderFormatter.spec.js` — "should handle missing values
   gracefully" (expects `>feat1 Test`, gets `>feat1| Test`)
-- `tests/test-distributed/test.config.spec.js` — "should return current configuration"
-  (config key drift: `genomeMetadata*` / `sequenceJoin*` keys)
 
 Offline suites (`test-util`, `test-join`, `test-distributed`) run without Solr or Redis:
-**247 passing / 2 failing**. `test-security` and `test-api` need a live API and will
+**818 passing / 1 failing** (measured on alpha 2026-12-10; it was 247/2 at the 2026-08-17
+refresh, when `test.config.spec.js` also failed — that one passes now). `test-security` and `test-api` need a live API and will
 `ECONNREFUSED` without one. `npx eslint` reports 56 pre-existing errors on the files touched
 here; that count is unchanged by the refresh.
 
