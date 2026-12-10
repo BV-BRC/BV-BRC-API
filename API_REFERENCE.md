@@ -190,7 +190,8 @@ curl "http://localhost:3001/genome/?limit(10)&http_accept=text/csv"
 
 | Operator | Description | Example |
 |----------|-------------|---------|
-| `eq(field,value)` | Equals | `eq(genome_id,83332.12)` |
+| `eq(field,value)` | Equals (on `string_ci` fields a phrase match; see `exact`) | `eq(genome_id,83332.12)` |
+| `exact(field,value[,cs\|ci])` | Whole-value equality, case-sensitive by default (`Docs/RQL_EXACT.md`) | `exact(product,%22DNA-binding%20protein%22,ci)` |
 | `ne(field,value)` | Not equals | `ne(feature_type,pseudogene)` |
 | `lt(field,value)` | Less than | `lt(start,1000)` |
 | `le(field,value)` | Less than or equal | `le(start,1000)` |

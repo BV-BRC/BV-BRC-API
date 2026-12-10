@@ -1587,6 +1587,17 @@ lists `rql_strict_range`. **API-internal code must use `between()` for range bou
 `gt`/`lt`, so the switch cannot move it. Full plan: `Docs/RQL_RANGE_OPERATORS.md`. Live check:
 `node scripts/verify-range-operators.js <base> --expect=strict|legacy`.
 
+### RQL `exact()`: whole-value equality, evaluated in Solr
+
+`exact(field,value[,cs|ci])` (default cs) exists because `eq()` on `string_ci` is a phrase match.
+It runs entirely in Solr: `{!term}` on the lowercased whole value (string_ci indexes it as one
+term via WDGF `preserveOriginal`), plus for cs a docValues `{!frange}` `eq()` check. **There is no
+API post-filter, so do not add one**: counts, paging, facets and downloads depend on that. toSolr is
+sync but needs field types, so **every RQL→Solr conversion path must `await
+FieldTypes.ensureForQuery(rql, collection)` first** (lib/fieldTypes.js; RQLQueryParser,
+internalQuery, CrossCollectionSource do). A new conversion path that skips it 400s on exact()
+("field types … not loaded"). Full doc: `Docs/RQL_EXACT.md`.
+
 ### RQL `terms()` operator
 
 The `terms(field,(val1,val2,...))` operator generates a Solr

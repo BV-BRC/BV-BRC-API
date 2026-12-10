@@ -1,6 +1,7 @@
 const Rql = require('../lib/solrjs/rql')
 const debug = require('debug')('RQLQueryParser')
 const Expander = require('../ExpandingQuery')
+const FieldTypes = require('../lib/fieldTypes')
 const Config = require('../config')
 // Sanitize error messages to prevent XSS. Moved to lib/ so lib/internalQuery.js can use it
 // without requiring this middleware — that import was a require cycle once ExpandingQuery
@@ -96,9 +97,11 @@ module.exports = function (req, res, next) {
     try {
       // catch parsing errors
       Expander.ResolveQuery(req.call_params[0], { req: req, res: res })
-        .then((q) => {
+        .then(async (q) => {
           debug('Resolved Query: ', q)
           if (q === '()') { q = '' }
+          // exact() needs field types, which toSolr reads synchronously (lib/fieldTypes.js)
+          await FieldTypes.ensureForQuery(q, req.call_collection)
           const rq = Rql(q)
           const max = (req.isDownload) ? 999999999 : 25000
           req.call_params[0] = rq.toSolr({ maxRequestLimit: max, defaultLimit: 25, collection: req.call_collection })
