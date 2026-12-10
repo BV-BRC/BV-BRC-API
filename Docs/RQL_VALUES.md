@@ -192,9 +192,9 @@ Encoding gets the value to Solr intact; the **field type** decides what matches.
 On `string_ci`, `eq(product,"FIG006045: Sigma factor, ECF subfamily")` returned the 8 exact
 matches **and** `Sigma-70 factor FpvI (ECF subfamily), controling pyoverdin biosynthesis @
 FIG006045: Sigma factor, ECF subfamily`, a multi-function product (`A @ B`) containing the
-phrase. That is the schema working as defined, not an RQL defect. True exact equality on a
-`string_ci` field is not available through a filter today: post-filter the results client-side,
-or use a `string`-typed field where one exists.
+phrase. That is the schema working as defined, not an RQL defect. For true whole-value equality use
+**`exact(field,value)`** (case-sensitive) or `exact(field,value,ci)` where `/capabilities` lists
+`rql_exact`: see `Docs/RQL_EXACT.md`. On older servers, post-filter client-side.
 
 ## 5. Character reference
 
@@ -298,7 +298,8 @@ eq(genome_name,%22Mycobacterium%20tuberculosis%20H37Rv%22)      genome: 7 rows
 
 The 7 are the 3 genomes named exactly `Mycobacterium tuberculosis H37Rv`, **plus**
 `… H37Rv-1`, `… H37Rv (Broad)`, `… H37Rv-ku` and `… H37Rv [PRJNA218189]`. The query is correctly
-encoded; `genome_name` is phrase-matched. For an exact name, filter the returned rows client-side
+encoded; `genome_name` is phrase-matched. For an exact name use `exact(genome_name,…)` (`Docs/RQL_EXACT.md`; servers listing
+`rql_exact`), or on older servers filter the returned rows client-side
 (`row.genome_name === name`), or select by `genome_id` once you know it.
 
 ### 6.7 Parentheses (fixed API), and the workaround for older ones

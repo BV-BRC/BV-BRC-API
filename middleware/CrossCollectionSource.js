@@ -115,6 +115,7 @@ const debug = require('debug')('p3api-server:middleware/CrossCollectionSource')
 const Config = require('../config')
 const { buildPermissionFq } = require('../lib/permissionFilter')
 const Rql = require('../lib/solrjs/rql')
+const FieldTypes = require('../lib/fieldTypes')
 const Expander = require('../ExpandingQuery')
 const sanitizeErrorMessage = require('../lib/sanitizeErrorMessage')
 
@@ -218,6 +219,7 @@ async function parseSourceQuery (rawRql, sourceCollection, req) {
   }
 
   const resolved = await Expander.ResolveQuery(cleaned, { req: req || {}, res: {} })
+  await FieldTypes.ensureForQuery(resolved, sourceCollection)
   const solr = Rql(resolved === '()' ? '' : resolved)
     .toSolr({ maxRequestLimit: 999999999, defaultLimit: 25, collection: sourceCollection })
 
@@ -323,6 +325,7 @@ async function crossCollectionSourceMiddleware (req, res, next) {
   let targetFq = []
   if (targetFilter) {
     try {
+      await FieldTypes.ensureForQuery(String(targetFilter), targetCollection)
       targetFq = parseTargetFilter(targetFilter, targetCollection)
     } catch (err) {
       debug(`Target filter parse failed: ${err.message}`)
