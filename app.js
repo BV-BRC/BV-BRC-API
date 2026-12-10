@@ -49,9 +49,44 @@ require('./lib/hiddenTaxa').start()
 require('./lib/solrjs/rql').setStrictRangeOperators((config.get('rql') || {}).strictRangeOperators === true)
 
 const listener  = app.listen(config.get('http_port') || 3001, function(){
-  console.log(`Listening on port ${listener.address().port}`)
+  console.log(`[${(new Date()).toISOString()}] Listening on port ${listener.address().port}`)
 	  process.send("ready")
 })
+
+// Keep-alive with the proxy in front of us (nginx). Node's default keepAliveTimeout is
+// 5s; if nginx keeps upstream connections open longer, it can send a request on a socket
+// Node is closing, which nginx logs as "upstream prematurely closed connection" or
+// "recv() failed (104: Connection reset by peer)" and, with one upstream, turns into a
+// 502. Idle connections must therefore outlive nginx's (default 60s) keepalive_timeout.
+// headersTimeout must exceed keepAliveTimeout.
+listener.keepAliveTimeout = Number(config.get('http_keepalive_timeout_ms')) || 65000
+listener.headersTimeout = listener.keepAliveTimeout + 1000
+
+// Graceful shutdown. pm2 stops a worker with SIGINT (or a 'shutdown' message) and sends
+// SIGKILL after its kill_timeout. Without a handler, Node exited at once and every request
+// in flight on that worker was cut off. Now: stop accepting connections, close idle
+// keep-alive ones, let in-flight requests finish, then exit; force the exit after
+// SHUTDOWN_GRACE_MS. Raise pm2's kill_timeout to match, or pm2 kills us first.
+const SHUTDOWN_GRACE_MS = Number(config.get('shutdown_grace_ms')) || 30000
+let shuttingDown = false
+function shutdown (why) {
+  if (shuttingDown) return
+  shuttingDown = true
+  console.log(`[${(new Date()).toISOString()}] ${why}: closing listener, ${stats.active_requests} request(s) in flight`)
+  const force = setTimeout(() => {
+    console.log(`[${(new Date()).toISOString()}] shutdown grace ${SHUTDOWN_GRACE_MS}ms expired with ${stats.active_requests} request(s) in flight; exiting`)
+    process.exit(0)
+  }, SHUTDOWN_GRACE_MS)
+  force.unref()
+  listener.close(() => {
+    console.log(`[${(new Date()).toISOString()}] all connections closed; exiting`)
+    process.exit(0)
+  })
+  if (typeof listener.closeIdleConnections === 'function') listener.closeIdleConnections()
+}
+process.on('SIGINT', () => shutdown('SIGINT'))
+process.on('SIGTERM', () => shutdown('SIGTERM'))
+process.on('message', (msg) => { if (msg === 'shutdown') shutdown('shutdown message') })
 
 var draining = false;
 var stats = {

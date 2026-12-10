@@ -6,6 +6,15 @@ const http = require('http')
 const Web = require('../web');
 const { isDocVisible } = require('../lib/permissionFilter')
 const { solrErrorMessage } = require('../lib/solrErrorMessage')
+const { sanitizeUrl } = require('../lib/distributed/utils')
+
+// The error log below used to print the Solr URL verbatim (credentials included) and the
+// whole query, which carries the ~1 MB hiddenPublicTaxa filter on taxon_id collections.
+const LOGGED_QUERY_MAX = 2000
+function loggableQuery (q) {
+  const s = String(q)
+  return s.length > LOGGED_QUERY_MAX ? `${s.slice(0, LOGGED_QUERY_MAX)}... [${s.length} chars]` : s
+}
 
 var solrAgent = Web.getSolrAgent();
 
@@ -137,7 +146,7 @@ function querySOLR (req, res, next) {
 
       next()
     }, (err) => {
-      console.error(`Error Querying SOLR: ${err} user=${req.user} url=${url} qry=${query}`)
+      console.error(`Error Querying SOLR: ${err} user=${req.user} url=${sanitizeUrl(url)} qry=${loggableQuery(query)}`)
       next(err)
     })
 }

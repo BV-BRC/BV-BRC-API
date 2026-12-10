@@ -89,13 +89,11 @@ const defaults = {
     agent: {
       keepAlive: true,
       maxSockets: 8,
-      maxFreeScokets: 0,
       keepAliveMsecs: 1000
     },
     shortLiveAgent: {
       keepAlive: true,
       maxSockets: 4,
-      maxFreeScokets: 0,
       keepAliveMsecs: 500
     }
   },
