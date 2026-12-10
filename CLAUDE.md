@@ -516,7 +516,7 @@ npm run build-image
 2. **routes/dataType.js** - Main data endpoint handler (`/:dataType/`)
 3. **Middleware chain** (in order):
    - `http-params` - Extracts `http_*` query params as headers
-   - `auth` - Authentication via p3-user module
+   - `auth` - Authentication via `bv-brc-auth/validateToken`
    - `PublicDataTypes` - Handles public vs private data access
    - `RQLQueryParser` - Converts RQL to Solr query syntax
    - `DecorateQuery` - Adds user permissions to queries
@@ -618,7 +618,7 @@ so it reaches queries, gets, enrichment, cross-collection and FASTA downloads, a
 
 **Streaming downloads require an explicit `sort()`.** `solrjs.stream()` paginates with `cursorMark`, which Solr rejects (400, "Cursor functionality requires a sort containing a uniqueKey field tie breaker") unless the query sorts on the collection's uniqueKey. `_streamQuery`'s error path emits `end` (`lib/solrjs/index.js:171-172`), so the client receives **HTTP 200 with zero bytes** rather than an error. Affects any `http_download=true` request without `sort()`, join or no join. Same empty-200-on-failure class as the shard-failure defect found in query-replay testing.
 
-**Token validation can fail silently behind Cloudflare.** `p3-user/validateToken` fetches the signing key from `user.patricbrc.org/public_key`. Cloudflare answers clients whose `User-Agent` it does not recognize with a 403 challenge page; the key fetch then yields HTML, `getSigner` rejects, and *every* token is refused — requests fall through to anonymous and simply return less data, with no error. Symptom: authenticated queries return only public rows.
+**Token validation can fail silently behind Cloudflare.** `bv-brc-auth/validateToken` fetches the signing key from `user.patricbrc.org/public_key`. Cloudflare answers clients whose `User-Agent` it does not recognize with a 403 challenge page; the key fetch then yields HTML, `getSigner` rejects, and *every* token is refused — requests fall through to anonymous and simply return less data, with no error. Symptom: authenticated queries return only public rows.
 
 Diagnose with a **Node** request, not curl — curl's default UA passes, so curl-based checks mislead:
 
@@ -626,7 +626,7 @@ Diagnose with a **Node** request, not curl — curl's default UA passes, so curl
 node -e "require('https').get('https://user.patricbrc.org/public_key', r => console.log(r.statusCode))"   # 403 => blocked
 ```
 
-**Fixed on both sides as of 2026-08-17 — no local patch required any more.** The app side is covered by "Outbound User-Agent" below. The `p3-user` side used to be a hand-edit to `node_modules/p3-user/validateToken.js` that did **not** survive `npm install`; that is obsolete. The dependency is now pinned to `BV-BRC/BV-BRC-UserManagement` (not `PATRIC3/p3_user`), whose `validateToken.js` sends `withUserAgent()` and carries the non-JSON signer guard upstream. **Do not re-apply the old patch.** If authenticated requests start returning only public rows again, check the pinned SHA and re-run the Node probe above rather than reaching for `node_modules`.
+**Fixed on both sides as of 2026-08-17 — no local patch required any more.** The app side is covered by "Outbound User-Agent" below. The token side used to be a hand-edit to `node_modules/p3-user/validateToken.js` that did **not** survive `npm install`; that is obsolete. Token validation now comes from the `bv-brc-auth` package, whose `validateToken.js` sends `withUserAgent()` and carries the non-JSON signer guard. **Do not re-apply the old patch.** If authenticated requests start returning only public rows again, check the pinned `bv-brc-auth` SHA and re-run the Node probe above rather than reaching for `node_modules`.
 
 ## Distributed Query System
 
