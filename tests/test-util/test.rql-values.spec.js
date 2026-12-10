@@ -130,6 +130,38 @@ describe('RQL values reach Solr intact (Docs/RQL_VALUES.md)', function () {
     })
   })
 
+  describe('keyword() text reaches Solr intact (D7)', function () {
+    // keyword() is raw Solr syntax. Emitted raw into the form-encoded request, `&` cut the
+    // query short, `+` became a space, and a bare `%` broke decoding.
+    const enc = (k) => `keyword(${rqlValue.encode ? rqlValue.encode(k) : require('../../lib/rqlEncode').rqlEncode(k)})`
+    for (const k of ['A & B', 'H+ antiporter', '100% identical', 'ammonia-lyase (EC 4.3.1.7)', '"penicillin binding"', 'plain words']) {
+      it(JSON.stringify(k), async function () {
+        assert.equal(await solrQ(enc(k)), k)
+      })
+    }
+  })
+
+  describe('genome(keyword()) joins name a default field (no df inside a crossCollection join)', function () {
+    const { findJoins, parseTaxonomicFilter } = require('../../lib/joinResolver')
+    const joinFilter = (rql) => findJoins(Rql(rql).toSolr({ defaultLimit: 25, collection: 'genome_sequence' }))[0].filter
+    it('a keyword-only genome() filter', function () {
+      assert.equal(joinFilter('genome(keyword(H5N1))'), '{!lucene df=text}H5N1')
+    })
+    it('a keyword combined with a field clause', function () {
+      assert.equal(joinFilter('genome(keyword(H5N1),eq(genome_status,Complete))'), '{!lucene df=text}(H5N1 AND genome_status:Complete)')
+    })
+    it('joins without a keyword are unchanged (the taxonomic rewrite still recognises them)', function () {
+      const f = joinFilter('genome(eq(taxon_lineage_ids,2955291),ne(genome_status,Deprecated))')
+      assert.equal(f, '(taxon_lineage_ids:2955291 AND (*:* -genome_status:Deprecated))')
+      assert.deepEqual(parseTaxonomicFilter(f), { taxonId: '2955291', excludeStatus: 'Deprecated' })
+    })
+    it('the genome collection itself inlines the filter without a prefix', function () {
+      const solr = Rql('genome(keyword(H5N1))').toSolr({ defaultLimit: 25, collection: 'genome' })
+      assert.include(solr, '&fq=H5N1')
+      assert.notInclude(solr, 'df=text')
+    })
+  })
+
   describe('wildcard patterns (Rule A5) stay patterns', function () {
     it('*RNA', async function () {
       assert.equal(await solrQ(`eq(feature_type,${rqlPattern('*RNA')})`), 'feature_type:*RNA')

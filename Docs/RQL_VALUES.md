@@ -432,6 +432,25 @@ answers 400, asking for percent-encoding, and does not echo the input.
 `http_target_filter` calls the converter directly and skips `ExpandingQuery`, so D1 never
 affected it. It gets the D2 and D3 fixes like everything else.
 
+**D7. `keyword()` text was emitted raw** into the form-encoded Solr request. `&` cut the query
+short and `+` became a space. A bare `%` broke decoding: `&` and `%` gave a 400 on alpha.
+**Fixed:** `keyword()` text is transport-encoded once, like other values, so Solr receives exactly
+the text sent. Encode keyword text with `rqlEncode` (strict, **unquoted**); its quotes, if any,
+are Solr phrase syntax.
+
+**`genome(keyword(…))` on other collections** failed with Solr's `no field name specified … no
+default specified via 'df'`. A keyword has no field: queried directly, the genome collection
+supplies `df=text`, but inside a cross-collection join it doesn't. It surfaced only when the join
+was left to Solr (between the 50,000-genome rewrite and the 150,000-genome refusal).
+**Fixed:** a `genome()` filter containing `keyword()` names its default field
+(`{!lucene df=text}`). Other joins are unchanged.
+
+**Solr errors** used to reach clients as `A Database Error Occured:` plus the whole Solr error
+object, as `text/html`: Java exception classes, internal shard URLs, and sometimes a
+kilobytes-long grammar dump. **Fixed:** a JSON 400,
+`{"status":400,"message":"Query rejected by the search backend: undefined field nosuchfield"}`,
+keeping only the actionable part. The full error still goes to the server log.
+
 ## 8. Workarounds on an API without the fixes
 
 - **Solr-format queries skip RQL entirely** and handle every character:

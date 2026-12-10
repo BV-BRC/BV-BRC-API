@@ -115,6 +115,26 @@ async function main () {
     report(typeof truth === 'number' && got === truth, label.padEnd(22), `truth=${truth} rql=${got}`)
   }
 
+  console.log('\n== keyword() text vs Solr-format ground truth (D7)')
+  for (const k of ['H+ antiporter', 'transglycosylase & transpeptidase', '"penicillin-binding protein"', 'ammonia-lyase (EC 4.3.1.7)']) {
+    const truth = await solrCount('genome_feature', k, SCOPE_SOLR)
+    const got = await rqlCount('genome_feature', `and(${SCOPE_RQL},keyword(${rqlEncode(k)}))`)
+    report(typeof truth === 'number' && got === truth, JSON.stringify(k).padEnd(38), `truth=${truth} rql=${got}`)
+  }
+
+  console.log('\n== genome(keyword()) works across collections (bounded to one genome)')
+  // A keyword has no field. Inside a crossCollection join Solr used to answer
+  // "no default specified via 'df'". Bounded so the check is cheap however it resolves.
+  const kwDirect = await rqlCount('genome_sequence', 'eq(genome_id,155917.5)')
+  const kwJoin = await rqlCount('genome_sequence', 'genome(keyword(H5N1),eq(genome_id,155917.5))')
+  report(typeof kwDirect === 'number' && kwJoin === kwDirect, 'genome(keyword(H5N1),…)'.padEnd(38), `direct=${kwDirect} via genome()=${kwJoin}`)
+
+  console.log('\n== Solr errors are short JSON, not a raw dump')
+  const e = await request('GET', '/genome_feature/?eq(nosuchfield,1)&limit(1)')
+  const isJson = /application\/json/.test(e.headers.get('content-type') || '')
+  report(e.status === 400 && isJson && !/java\.|cels\.anl\.gov|metadata/.test(e.text), 'undefined field'.padEnd(38),
+    `HTTP ${e.status} ${e.headers.get('content-type')} ${e.text.slice(0, 90)}`)
+
   console.log('\n== genome() join with a quoted multi-word value')
   const filter = `and(eq(host_name,${rqlValue('Homo sapiens')}),eq(genus,Mycobacterium),eq(genome_status,Complete))`
   const ids = JSON.parse((await request('GET', `/genome/?${filter}&select(genome_id)&limit(5000)`)).text).map((d) => d.genome_id)
@@ -131,7 +151,7 @@ async function main () {
     const leftAsJoin = fqs.some((f) => f.includes('{!join'))
     report(b.response.numFound === truth, 'join count'.padEnd(22), `truth=${truth} (${ids.length} genomes) got=${b.response.numFound}`)
     report(rewritten && !leftAsJoin, 'join rewritten'.padEnd(22),
-      rewritten ? 'to {!terms}' : 'left as a raw Solr join: the resolver miscounted the filter')
+      rewritten ? 'to {!terms}' : 'left as a raw Solr join: the resolver miscounted the filter, or joinResolution.rewriteMaxGenomes is set below ' + ids.length)
   }
 
   console.log(`\n${failures === 0 ? 'ALL OK' : failures + ' FAILURE(S)'}`)
