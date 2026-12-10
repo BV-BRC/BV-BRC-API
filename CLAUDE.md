@@ -974,9 +974,8 @@ advisories on its own).
   request-path. It is a **devDependency**; the container installs pm2 globally
   (`singularity.def:51`) and prod runs `app.js` under pm2 via `default_pm2_config.js`.
   (`forever` used to sit here too — **removed 2026-08-17**, see below.)
-- **`request-promise` / `request`** — deprecated upstream, no fix exists. Now the source of
-  **both** remaining criticals. Tracked as future work with a full scope breakdown below
-  ("Future work: retire `request-promise`") — not to be bundled into a dependency refresh.
+- **`request-promise` / `request`** — deprecated upstream, no fix exists. **Retired
+  2026-12-10** (see "Retired 2026-12-10" below) — both criticals are gone.
 - **`mocha` 7 → 11** — dev-only; would need a test-suite pass.
 
 ### Deprecation warnings on `npm install`
@@ -1080,41 +1079,22 @@ old `p3-user` pin depended on it too. It only takes effect stacked on the p3-use
 new `p3-user` has no `forever` dependency. If you try this against an old checkout and see the
 audit numbers not move, that's why.
 
-### Future work: retire `request-promise` (the remaining criticals)
+### Retired 2026-12-10: `request-promise` (was the remaining criticals)
 
-**Deferred deliberately — not an oversight.** `npm audit` on alpha measured 2026-10-18 is
-**61 advisories: 3 critical, 29 high, 22 moderate, 7 low**, and *all three* criticals come
-from the single `request-promise` dependency. (It was 35/2 after the 2026-08-17 refresh;
-advisory counts drift upward on their own as new CVEs are published against unchanged
-versions, so re-measure rather than trusting this number.) `request-promise` is deprecated
-upstream with **no fix available**, so the only remedy is retiring it.
+**Done** (branch `chore/retire-request-promise`). `request-promise` was deprecated upstream
+with no fix, and was the only reason `request`/`form-data` stayed in the tree. All five use
+sites moved to `axios` (already a direct dep):
 
-As of pin `105a60b7`, **`request-promise` is the only reason `request` is still in the tree
-from our side** — p3-user dropped its own `request` dependency in favour of native
-`http`/`https`. The remaining declarer is `dactic@0.8.12`, which lists `request` but never
-actually calls it (a phantom dependency, and 0.8.12 is the newest release), so retiring
-`request-promise` here is what removes the last real use.
-
-Scope is small and well-bounded — 5 files, one of them production:
-
-| file | |
+| file | note |
 |---|---|
-| `routes/genomePermissionRouter.js:32,208` | **the only production use** — one `request(url, {...})` POST to Solr in `updateSOLR()` |
-| `tests/generate-local-data-files.js:22` | test tooling |
-| `tests/index-local-data-files.js:21` | test tooling |
-| `tests/test-permissions/update-genome-perms.js:3` | test tooling |
-| `tests/test-permissions/test.spec.js:17` | test tooling |
+| `routes/genomePermissionRouter.js` `updateSOLR()` | **the only production use** — one POST to Solr. Now `axios.post(url, commands, …)`; the custom `solrAgent` goes under `httpsAgent`/`httpAgent` chosen by the Solr URL scheme, and headers get `withUserAgent()` (request-promise sent no UA) |
+| `tests/generate-local-data-files.js`, `tests/index-local-data-files.js` | `res.data` instead of the parsed body; Solr's 404 now reads `err.response.status` |
+| `tests/test-permissions/update-genome-perms.js`, `test.spec.js` | wrapper resolves `{ statusCode, body }` and sets `err.statusCode` from `err.response.status`, so the specs' assertions are unchanged |
 
-`axios` is already a direct dependency at 1.19.0 and is the natural replacement. The
-production call passes `json: true`, an explicit `content-type`/`accept`, a custom `agent`
-(`solrAgent`), and `body:` — under axios that becomes `data:`, `httpAgent`/`httpsAgent`, and
-automatic JSON handling. **Note the response-shape change**: `request-promise` resolves to the
-parsed body, axios resolves to a response object (`res.data`). The call site currently ignores
-the body on success, so that difference is invisible there — but it will matter in the test
-files, which do consume responses.
-
-Also worth handling in the same pass: `request-promise` sends no `User-Agent`, so per the
-"Outbound User-Agent" section the replacement must use `withUserAgent()`.
+Response-shape change (`res.data` vs the parsed body) was invisible at the production call
+site (body ignored on success) and is handled explicitly in the test files. Result on alpha:
+**`npm audit` 44 → 39 advisories, criticals 2 → 0** (813 packages; `request`, `request-promise`,
+`form-data` gone from the lockfile).
 
 ### Re-running this analysis
 

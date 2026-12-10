@@ -29,7 +29,8 @@ const conf = require('../config')
 
 const Solrjs = require('../lib/solrjs')
 const SOLR_URL = conf.get('solr').url
-const request = require('request-promise')
+const axios = require('axios')
+const { withUserAgent } = require('../lib/userAgent')
 const Web = require('../web');
 
 var solrAgent = Web.getSolrShortLiveAgent();
@@ -213,19 +214,20 @@ function toSetCommand (record, id, permissions, core) {
 function updateSOLR (commands, core) {
   let url = SOLR_URL + `/${core}/update?wt=json`
 
-  return request(url, {
-    json: true,
-    method: 'POST',
-    headers: {
+  // solrAgent is an http or https Agent chosen for the Solr URL scheme
+  // (web.js getSolrAgentForConfig); axios wants it under the matching key.
+  // An object body is JSON-serialized and the JSON response parsed by axios,
+  // matching request-promise's `json: true`.
+  const agentKey = new URL(url).protocol === 'https:' ? 'httpsAgent' : 'httpAgent'
+
+  return axios.post(url, commands, {
+    headers: withUserAgent({
       'content-type': 'application/json',
       'accept': 'application/json'
-    },
-    agent: solrAgent,
-    body: commands
-  }).then(r => {
+    }),
+    [agentKey]: solrAgent
+  }).then(() => {
     debug(`${core} update successful`)
-  }).catch(e => {
-    throw e
   })
 }
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 const opts = require('commander')
-const rp = require('request-promise')
+const axios = require('axios')
 
 const DATA_API_URL = 'http://localhost:3001'
 const TEST_PERMS = [{
@@ -31,15 +31,21 @@ function updatePerms (genomeIDs, token, permissions) {
   const data = permissions || TEST_PERMS
   const url = (opts.endpoint || DATA_API_URL) + '/permissions/genome/' + genomeIDs.join(',')
 
-  return rp.post({
-    url: url,
-    body: JSON.stringify(data),
-    resolveWithFullResponse: true,
+  // Shape the resolution like request-promise's resolveWithFullResponse so the
+  // specs keep asserting on res.statusCode / res.body; on HTTP errors rethrow
+  // with statusCode set, since the specs assert e.statusCode on rejection.
+  return axios.post(url, data, {
     headers: {
       'content-type': 'application/json',
       'authorization': token || ''
     }
-  })
+  }).then(
+    res => ({ statusCode: res.status, body: res.data }),
+    err => {
+      if (err.response) err.statusCode = err.response.status
+      throw err
+    }
+  )
 }
 
 module.exports = updatePerms
