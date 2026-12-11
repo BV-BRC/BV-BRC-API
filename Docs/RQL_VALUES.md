@@ -7,6 +7,10 @@ production after the alpha → master merge. **Detect it:** `GET /capabilities` 
 `rql_strict_values` on a fixed API. Without it, §8 has the workarounds. Evidence: §9. Worked
 examples: §6. Verify a deployment with `node scripts/verify-rql-values.js <api-url>`.
 
+Two related capabilities: **`rql_exact`** means the server has `exact()` for whole-value
+equality (§4, `Docs/RQL_EXACT.md`; on alpha, verified live 2026-12-10). **`rql_strict_range`**
+means `gt`/`ge`/`lt`/`le` have their mathematical meaning (§6.5, `Docs/RQL_RANGE_OPERATORS.md`).
+
 Read this before building RQL in any client: website, CLI, scripts, Copilot tooling. Most
 "RQL quoting" problems come from mixing up the two independent levels below.
 
@@ -196,6 +200,11 @@ phrase. That is the schema working as defined, not an RQL defect. For true whole
 **`exact(field,value)`** (case-sensitive) or `exact(field,value,ci)` where `/capabilities` lists
 `rql_exact`: see `Docs/RQL_EXACT.md`. On older servers, post-filter client-side.
 
+**Do not send `eq()` with a long value on a `string_ci` field.** The word-delimiter analysis
+that makes it a phrase match turns a long value into a very large query: a 517-character
+product did not finish within 120 s on alpha, even scoped to one genome. `exact()` is a single
+term lookup at any length; use it (or `keyword()`) for long values.
+
 ## 5. Character reference
 
 What a client must send at level A, and whether the value reaches Solr intact on an API **with
@@ -285,10 +294,14 @@ and(eq(genome_id,83332.12),eq(feature_type,CDS),eq(annotation,PATRIC),eq(gene,*)
                                                                     genome_feature: 1,682 of 4,367 CDS
 ```
 
-`eq(field,*)` means "has a value". `between(f,a,b)` is inclusive at both ends. **Prefer `between`
-over `gt`/`lt`/`ge`/`le` for now:** those four have their inclusive and exclusive brackets
-swapped (`gt` behaves as ≥, `ge` as >). A fix is planned; `between`, with `*` for an open end
-(`between(f,a,*)`), means the same before and after it.
+`eq(field,*)` means "has a value". `between(f,a,b)` is inclusive at both ends. **Use `between`
+for range bounds, not `gt`/`lt`/`ge`/`le`.** Those four (and the FIQL forms `>`, `>=`, `<`,
+`<=`) have historically had their inclusive and exclusive brackets swapped: `gt` behaves as ≥,
+`ge` as >, `lt` as ≤, `le` as <. The fix is in the API behind the `rql.strictRangeOperators`
+switch, off by default, because existing clients depend on the swap. When a server turns it
+on, `GET /capabilities` lists `rql_strict_range` and the four operators take their
+mathematical meaning. `between`, with `*` for an open end (`between(f,a,*)`), means the same
+either way, so clients should move to it first. Details: `Docs/RQL_RANGE_OPERATORS.md`.
 
 ### 6.6 Phrase matching on `string_ci` (read §4 first)
 
