@@ -1,4 +1,4 @@
-const ValidateToken = require('p3-user/validateToken')
+const ValidateToken = require('bv-brc-auth/validateToken')
 var config = require('../config')
 const signingSubjectURL = config.get('signingSubjectURL')
 

@@ -1,4 +1,5 @@
 const { streamWithBackpressure } = require('../util/streamWithBackpressure')
+const { downloadFilename } = require('../lib/downloadFilename')
 
 function encapsulateStringArray (listOfVals) {
   return `"${listOfVals.map((val) => (val && typeof val === 'string') ? val.replace(/"/g, "'") : val).join(';')}"`
@@ -25,7 +26,7 @@ module.exports = {
     const header = req.fieldHeader
 
     if (req.isDownload) {
-      res.attachment(`BVBRC_${req.call_collection}.txt`)
+      res.attachment(downloadFilename(req, '.txt'))
     }
 
     if (req.call_method === 'stream') {

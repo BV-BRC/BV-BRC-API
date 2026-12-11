@@ -10,6 +10,8 @@ This document provides comprehensive documentation of all API endpoints, paramet
 - [Query Syntax](#query-syntax)
 - [Output Formats](#output-formats)
 - [Cross-Collection Downloads](#cross-collection-downloads)
+- [Feature detection: GET /capabilities](#feature-detection-get-capabilities)
+- [RQL negation](#rql-negation)
 - [Joined Fields (Enrichment)](#joined-fields-enrichment)
 - [FASTA Configuration](#fasta-configuration)
 - [Genbank Configuration](#genbank-configuration)
@@ -188,7 +190,8 @@ curl "http://localhost:3001/genome/?limit(10)&http_accept=text/csv"
 
 | Operator | Description | Example |
 |----------|-------------|---------|
-| `eq(field,value)` | Equals | `eq(genome_id,83332.12)` |
+| `eq(field,value)` | Equals (on `string_ci` fields a phrase match; see `exact`) | `eq(genome_id,83332.12)` |
+| `exact(field,value[,cs\|ci])` | Whole-value equality, case-sensitive by default (`Docs/RQL_EXACT.md`) | `exact(product,%22DNA-binding%20protein%22,ci)` |
 | `ne(field,value)` | Not equals | `ne(feature_type,pseudogene)` |
 | `lt(field,value)` | Less than | `lt(start,1000)` |
 | `le(field,value)` | Less than or equal | `le(start,1000)` |
@@ -352,8 +355,52 @@ Content-Type: application/rqlquery+x-www-form-urlencoded
 |-----------|-------------|
 | `http_source_collection` | Collection the request body's filter applies to |
 | `http_source_link_field` | Field on the source whose values identify target records |
+| `http_target_filter` | *Optional.* RQL filter on the **target** records, e.g. only some segments' contigs. See below. |
 
 When these are absent the endpoint behaves exactly as before — this is purely additive.
+
+### Filtering the target records: `http_target_filter`
+
+The body filters the **source**. To also narrow the **target** records, for example contig FASTA
+for only some influenza segments, send an RQL filter in `http_target_filter`. It is parsed
+against the target collection and ANDed with every target fetch, so it can only narrow the
+download.
+
+```
+POST /genome_sequence/?http_download=true&http_accept=application/dna+fasta
+     &http_source_collection=genome&http_source_link_field=genome_id
+     &http_target_filter=or(in(segment,(%22HA%22,%22NA%22)),not(exists(segment)))   <- URL-encoded
+Content-Type: application/rqlquery+x-www-form-urlencoded
+
+<genome grid filter>
+```
+
+- **Filter operators only.** `select`, `limit`, `sort`, `facet`, `group`, `values`, `distinct`,
+  `cursor`, `genome`, `join`, `GenomeGroup` and `FeatureGroup` are rejected with **400**.
+- **Validated before anything streams.** The filter is sanitized like any query and checked
+  with one `rows=0` query on the target. An unknown field or a blocked parameter is a **400**
+  with no body bytes, never a truncated download.
+- **Requires the source parameters.** Sent without `http_source_collection` /
+  `http_source_link_field` it is a **400**. On an ordinary request the body already is the filter.
+- **Encoding: two levels.** RQL values are percent-encoded *inside* the RQL string, and a value
+  containing a space or punctuation must be **quoted**, or Solr splits it into separate terms.
+  Then the whole filter is URL-encoded once more for the query string:
+
+  ```js
+  const v = (s) => '%22' + encodeURIComponent(s) + '%22'           // RQL-quote one value
+  const filter = 'in(segment,(' + ['M; medium', 'HA'].map(v).join(',') + '))'
+  url += '&http_target_filter=' + encodeURIComponent(filter)      // then encode for the URL
+  ```
+
+  Real segment names need this: 50 of 314 on alpha contain spaces or punctuation
+  (`M; medium`, `S RNA`, `NS1, NS2 Polyprotein Partial CDS`).
+- **Negation works anywhere,** including nested in `or()` (see *RQL negation* below), so
+  "these segments, or contigs with no segment" is the plain
+  `or(in(segment,(...)),not(exists(segment)))`.
+
+Detect support with [`GET /capabilities`](#feature-detection-get-capabilities): look for
+`http_target_filter`. An API without it **silently ignores** the parameter, because unknown
+`http_*` parameters are dropped, and would return unfiltered data.
 
 ### Example
 
@@ -412,6 +459,31 @@ empty body** and `X-Result-Count: 0`.
 
 ---
 
+
+## Feature detection: `GET /capabilities`
+
+Returns what this deployment supports, so a client can choose a code path without guessing
+from the hostname:
+
+```json
+{"service":"bvbrc-api","version":"1.9.2-504-gf4705aa0","features":["cross_collection_download",
+ "fields_capabilities","http_fasta_description_delimiter","http_fasta_header","http_fasta_strict",
+ "http_filename","http_target_filter","rql_nested_negation"]}
+```
+
+- Branch on **`features`**, never on `version`.
+- Names are only ever added. A name means the feature is usable here: config-gated features
+  (`cross_collection_download`, `http_target_filter`) are listed only when enabled.
+- **A 404 means an API that predates this endpoint**: treat every feature as absent.
+- Cached for 5 minutes (`Cache-Control: public, max-age=300`).
+
+## RQL negation
+
+`not(x)` and `ne(field,value)` produce self-contained Solr clauses (`(*:* NOT x)`,
+`(*:* -field:value)`), so they work at any depth. Previously they produced bare negations,
+which only worked at the top level or inside `and()`. Nested in `or()` they emptied the whole
+group: `or(in(segment,(HA)),not(exists(segment)))` returned **0** rows where 2 were correct.
+Results of `and()`/top-level negations are unchanged. Feature name: `rql_nested_negation`.
 ## Joined Fields (Enrichment)
 
 Some fields can be requested from a collection that does not physically store them; the API

@@ -19,7 +19,7 @@ const fs = require('fs')
 const path = require('path')
 const process = require('process')
 const opts = require('commander')
-const rp = require('request-promise')
+const axios = require('axios')
 
 // Public Data API to fetch test fixtures from. Override with DATA_API_URL if
 // pointing at a staging or alternate deployment.
@@ -41,7 +41,6 @@ const DEFAULT_IDS = require('./5-test-genome-ids.json')
 const OUT_DIR = './test-files'
 
 let getOpts = {
-  json: true,
   headers: {
     'content-type': 'application/json'
   }
@@ -80,7 +79,8 @@ if (require.main === module) {
   if (opts.bulk) {
     const query = `?limit(${opts.bulk})&select(genome_id)&keyword(*)`
     const url = `${DATA_API_URL}/genome/${query}`
-    rp.get(url, getOpts).then(body => {
+    axios.get(url, getOpts).then(res => {
+      const body = res.data
       genomeIDs = body.map(o => o.genome_id)
 
       if (opts.skipExisting) {
@@ -159,7 +159,8 @@ function apiRequest (core, genomeID) {
   const url = `${DATA_API_URL}/${core}/${query}`
 
   console.log(`Requesting ${genomeID} from core ${core}...`)
-  return rp.get(url, getOpts).then(body => {
+  return axios.get(url, getOpts).then(res => {
+    const body = res.data
     let numFound = body.response.numFound
     let docs = body.response.docs
 

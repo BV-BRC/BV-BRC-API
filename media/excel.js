@@ -1,4 +1,5 @@
 const NodeXlsx = require('node-xlsx')
+const { downloadFilename } = require('../lib/downloadFilename')
 
 module.exports = {
   contentType: 'application/vnd.openxmlformats',
@@ -11,7 +12,7 @@ module.exports = {
     // console.log(JSON.stringify(["excel data", new Date().toISOString(), res.results]));
 
     if (req.isDownload) {
-      res.attachment(`BVBRC_${req.call_collection}.xlsx`)
+      res.attachment(downloadFilename(req, '.xlsx'))
     }
 
     res.set('Content-Type', 'application/vnd.openxmlformats')
