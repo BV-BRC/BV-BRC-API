@@ -9,6 +9,10 @@ exact(field,value,ci)     case-insensitive
 `GET /capabilities` lists **`rql_exact`** when the server supports it. Quote and encode the
 value as for `eq()` (`Docs/RQL_VALUES.md`: `exact(product,%22DNA-binding%20protein%22)`).
 
+**Status:** on alpha since 2026-12-10 (PR #302); production after the alpha → master merge.
+`scripts/verify-rql-exact.js` passed every check against alpha on 2026-12-10: the counts below,
+eq vs exact, `genome(exact(genome_name,…))` as a real cross-collection join, and the 400s.
+
 ## Why it exists
 
 On a `string_ci` field (`product`, `gene`, `genome_name`, …), `eq()` is a **phrase**
@@ -84,6 +88,8 @@ point of any expansion, which matches Java's simple mappings.
   mode, escaping, composition (`and`/`or`/`not`/`genome()`), refusals.
 - `scripts/verify-rql-exact.js <base>`: live; `exact()` counts against client-side
   whole-value counts, eq-vs-exact, `genome(exact(…))`, and the 400s. Needs `rql_exact`.
+  **All OK on alpha, 2026-12-10**, including values with an apostrophe, `&`, `+`, `/`, `:`
+  and `=>`.
 
 ## Related: long values in `eq()`
 
