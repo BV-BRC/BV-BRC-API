@@ -7,6 +7,9 @@ const Web = require('../web');
 const { isDocVisible } = require('../lib/permissionFilter')
 const { solrErrorMessage } = require('../lib/solrErrorMessage')
 const { sanitizeUrl } = require('../lib/distributed/utils')
+const { ensureSortHasUniqueKey } = require('../lib/sortUniqueKey')
+// Rows per Solr request for streaming downloads; default in lib/solrjs (10000).
+const STREAM_CHUNK_SIZE = Number((Config.get('solr') || {}).streamChunkSize) || 0
 
 // The error log below used to print the Solr URL verbatim (credentials included) and the
 // whole query, which carries the ~1 MB hiddenPublicTaxa filter on taxon_id collections.
@@ -67,8 +70,11 @@ function streamQuery (req, res, next) {
     return next()
   }
 
-  const query = req.call_params[0]
+  // Streaming pages with cursorMark, which needs the uniqueKey in the sort. Without it Solr
+  // rejects the first page and the client got HTTP 200 with an empty body.
+  const query = ensureSortHasUniqueKey(req.call_params[0], req.call_collection) || req.call_params[0]
   const solrClient = makeSolrClient(req.call_collection, req.user)
+  if (STREAM_CHUNK_SIZE) solrClient.streamChunkSize = STREAM_CHUNK_SIZE
 
   debug('streamSOLR() query: ', query)
 

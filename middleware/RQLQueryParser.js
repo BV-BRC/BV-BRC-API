@@ -9,6 +9,7 @@ const Config = require('../config')
 const sanitizeErrorMessage = require('../lib/sanitizeErrorMessage')
 
 const collectionUniqueKeys = Config.get('collectionUniqueKeys') || {}
+const { ensureSortHasUniqueKey } = require('../lib/sortUniqueKey')
 
 // Extract cursor(TOKEN) from RQL query string and return { query, cursorMark }
 function extractCursor (rqlQuery) {
@@ -30,35 +31,7 @@ function extractCursor (rqlQuery) {
   return { query, cursorMark }
 }
 
-// Ensure the sort clause includes the collection's unique key (required by Solr cursorMark)
-function ensureSortHasUniqueKey (solrQuery, collection) {
-  const uniqueKey = collectionUniqueKeys[collection]
-  if (!uniqueKey) {
-    return null // collection not in map, cannot support cursors
-  }
-
-  const sortPattern = /(&sort=)([^&]*)/
-  const sortMatch = solrQuery.match(sortPattern)
-
-  if (!sortMatch) {
-    // No sort specified, add sort by unique key
-    return solrQuery + '&sort=' + uniqueKey + '+asc'
-  }
-
-  const sortClause = sortMatch[2]
-  // Check if the unique key is already in the sort clause
-  // Sort fields look like: field+asc,field2+desc or field asc,field2 desc
-  const sortFields = sortClause.split(',').map(function (s) {
-    return s.trim().split(/[\s+]+/)[0]
-  })
-
-  if (sortFields.indexOf(uniqueKey) === -1) {
-    // Append unique key to existing sort
-    return solrQuery.replace(sortPattern, '$1' + sortClause + ',' + uniqueKey + '+asc')
-  }
-
-  return solrQuery
-}
+// ensureSortHasUniqueKey: see lib/sortUniqueKey.js (shared with streaming downloads)
 
 // Remove &start= parameter (Solr rejects start with cursorMark)
 function removeStart (solrQuery) {
