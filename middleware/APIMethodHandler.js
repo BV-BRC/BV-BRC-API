@@ -8,8 +8,23 @@ const { isDocVisible } = require('../lib/permissionFilter')
 const { solrErrorMessage } = require('../lib/solrErrorMessage')
 const { sanitizeUrl } = require('../lib/distributed/utils')
 const { ensureSortHasUniqueKey } = require('../lib/sortUniqueKey')
-// Rows per Solr request for streaming downloads; default in lib/solrjs (10000).
-const STREAM_CHUNK_SIZE = Number((Config.get('solr') || {}).streamChunkSize) || 0
+// Streaming download page sizing (see _nextPageRows in lib/solrjs). The first page uses the
+// collection's starting row count; later pages are sized by bytes. genome_sequence rows are
+// whole contigs (up to ~10 MB for a complete chromosome), so it starts tiny and grows only
+// when the rows turn out to be small. Override in p3api.conf:
+//   "solr": { "streamChunkSize": 25000, "streamChunkSizes": { "genome_sequence": 10 },
+//             "streamTargetPageBytes": 33554432, "streamMaxChunkSize": 25000 }
+const DEFAULT_STREAM_CHUNK_SIZES = { genome_sequence: 10, feature_sequence: 5000 }
+function streamSizing (collection) {
+  const cfg = Config.get('solr') || {}
+  const perCollection = { ...DEFAULT_STREAM_CHUNK_SIZES, ...(cfg.streamChunkSizes || {}) }
+  const out = {}
+  const first = Number(perCollection[collection]) || Number(cfg.streamChunkSize)
+  if (first > 0) out.streamChunkSize = first
+  if (Number(cfg.streamMaxChunkSize) > 0) out.streamMaxChunkSize = Number(cfg.streamMaxChunkSize)
+  if (Number(cfg.streamTargetPageBytes) > 0) out.streamTargetPageBytes = Number(cfg.streamTargetPageBytes)
+  return out
+}
 
 // The error log below used to print the Solr URL verbatim (credentials included) and the
 // whole query, which carries the ~1 MB hiddenPublicTaxa filter on taxon_id collections.
@@ -74,7 +89,7 @@ function streamQuery (req, res, next) {
   // rejects the first page and the client got HTTP 200 with an empty body.
   const query = ensureSortHasUniqueKey(req.call_params[0], req.call_collection) || req.call_params[0]
   const solrClient = makeSolrClient(req.call_collection, req.user)
-  if (STREAM_CHUNK_SIZE) solrClient.streamChunkSize = STREAM_CHUNK_SIZE
+  Object.assign(solrClient, streamSizing(req.call_collection))
 
   debug('streamSOLR() query: ', query)
 
@@ -241,3 +256,4 @@ module.exports = function (req, res, next) {
 // through the same configured client (TLS, agents, SOLR_REQUEST_TIMEOUT_MS) rather
 // than building a second one that would drift.
 module.exports.makeSolrClient = makeSolrClient
+module.exports._streamSizing = streamSizing
