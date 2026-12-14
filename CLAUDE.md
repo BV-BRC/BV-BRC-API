@@ -894,6 +894,11 @@ admissions only; mean queued wait = total / count). Rejection lines before this 
 no timestamp and no occupancy; alpha's pm2 config does not add `log_date_format`.
 Nothing is logged while admission is disabled.
 
+**Ganglia:** `scripts/admission-ganglia.js`, run from cron once a minute on each API host,
+publishes the pool gauges, per-minute rates and mean queued wait via `gmetric` (group
+`p3api_admission`). It samples `/stats` repeatedly to cover every worker. Install and
+metric reference: `Docs/ADMISSION_GANGLIA.md`.
+
 ### `Retry-After` must stay in `EXPOSED_HEADERS`
 
 `app.js`'s terminal error handler sets `Retry-After` on every 429 and 503 — admission
