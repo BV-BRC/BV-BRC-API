@@ -26,7 +26,7 @@ var cors = require('cors')
 var corsOptions = require('./util/corsOptions')
 var crypto = require('crypto')
 const { getAgentStats, totalQueued } = require('./lib/agentStats')
-const { getAdmissionStats } = require('./middleware/QueryClassifier')
+const { getAdmissionStats, admissionLogToken } = require('./middleware/QueryClassifier')
 
 // Generate request ID for all requests (used for log correlation)
 function generateRequestId () {
@@ -121,8 +121,11 @@ logger.token('auth-user', function (req, res) {
 })
 
 logger.token('request-id', function (req, res) {
-  // Use X-Request-ID from nginx if available, or requestId set by Limiter middleware
-  return req.headers['x-request-id'] || req.requestId || '-'
+  // Use X-Request-ID from nginx if available, or requestId set by Limiter middleware.
+  // Followed by ` adm=<category>:<ms>` when the request waited for an admission slot.
+  // That suffix lives in this token rather than its own because morgan prints '-' for
+  // an empty token, which would append '-' to every unqueued line.
+  return (req.headers['x-request-id'] || req.requestId || '-') + admissionLogToken(req)
 })
 
 app.use(logger('[:date[iso]] :remote-ip :method :url :status :response-time [:qtime] ms - :res[content-length] :auth-user rid=:request-id'))
