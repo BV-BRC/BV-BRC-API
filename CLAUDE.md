@@ -121,11 +121,12 @@ node -e "require('dojo-declare/declare'); require('./lib/solrjs'); console.log('
 Then **`pm2 reload`**. `pm2 delete` is *not* required to pick up new code — it is only for
 fixing colliding log paths. An earlier note here said otherwise.
 
-**Offline-suite baseline on `upstream/alpha` is 478 passing / 1 failing** (measured
-2026-10-18 at `dc5fde34`, `npx mocha tests/test-util/ tests/test-join/
-tests/test-distributed/`) — the known `fastaHeaderFormatter` case. It was 370/1 on
-2026-09-03; the overload-protection work added ~108 offline specs. Earlier notes here said
-351/1, 350/1 and 327/1; all stale. `tests/test-security/security-cors.spec.js` is also
+**Offline-suite baseline on `upstream/alpha` is 911 passing / 0 failing** (measured
+2026-12-14 at `a1f892cb`, `npx mocha tests/test-util/ tests/test-join/
+tests/test-distributed/`). Any failure is now a regression. The long-standing
+`fastaHeaderFormatter` failure was a stale expectation, fixed with the 2026-12-14 note on
+the intended contig-header format. Older baselines (478/1, 370/1, 351/1, ...) all carried that
+one failure. `tests/test-security/security-cors.spec.js` is also
 offline and passes **19/19** separately. The self-call work's own specs need a live API and
 a populated Solr, so none of them land in these suites — run those against `:23001` with the
 command in `PLAN_ELIMINATE_SELF_CALL.md`.
@@ -1125,14 +1126,11 @@ than merging.
 
 ### Baseline test expectations
 
-One failure is **pre-existing on pristine alpha** — do not treat it as a regression:
-
-- `tests/test-util/test.fastaHeaderFormatter.spec.js` — "should handle missing values
-  gracefully" (expects `>feat1 Test`, gets `>feat1| Test`)
-
 Offline suites (`test-util`, `test-join`, `test-distributed`) run without Solr or Redis:
-**818 passing / 1 failing** (measured on alpha 2026-12-10; it was 247/2 at the 2026-08-17
-refresh, when `test.config.spec.js` also failed — that one passes now). `test-security` and `test-api` need a live API and will
+**911 passing / 0 failing** (measured on alpha 2026-12-14). The `fastaHeaderFormatter`
+"missing values" case that failed in every earlier baseline was a stale expectation. Contig
+headers intentionally changed to `>accn|ID| description [name | id]` (see the release
+notes), and the test now asserts that shape. `test-security` and `test-api` need a live API and will
 `ECONNREFUSED` without one. `npx eslint` reports 56 pre-existing errors on the files touched
 here; that count is unchanged by the refresh.
 

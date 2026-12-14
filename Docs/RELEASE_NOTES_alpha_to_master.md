@@ -87,6 +87,22 @@ Requesting GenBank from a feature-level collection now returns a clear **400** p
 `/genome/`, instead of streaming millions of feature documents to recover a genome id
 list. Update any saved links.
 
+### Contig FASTA headers changed format
+
+FASTA downloads from `genome_sequence` (contigs) use the shared header formatter, so their
+header layout changes. **Feature FASTA headers (protein and DNA, from `genome_feature`)
+are unchanged**; verified byte-identical against production on 2026-12-14.
+
+```
+before: >accn|CP002871   Mycobacterium tuberculosis HKBS1, complete genome.   [Mycobacterium tuberculosis HKBS1 | 1010834.3]
+after:  >accn|CP002871| Mycobacterium tuberculosis HKBS1, complete genome. [Mycobacterium tuberculosis HKBS1 | 1010834.3]
+```
+
+The accession is now closed with `|`, and the description and the bracketed context are
+separated by one space instead of three. This is intended; it matches the feature-header
+layout. Scripts that split contig headers on runs of three spaces must instead split the
+id at `|` and treat everything up to `[` as the description.
+
 ### Under heavy load, some requests may be shed with `429`
 
 Admission control is implemented but **ships disabled**. When enabled, a burst of
@@ -261,8 +277,6 @@ the wrong baseline.
 
 ## 8. Known issues carried forward
 
-- `tests/test-util/test.fastaHeaderFormatter.spec.js` — one pre-existing failure, unrelated
-  to this work.
 - `npm audit` reports advisories whose only remedy is retiring `request-promise`
   (deprecated upstream, no fix available). Scope is 5 files, one of them production;
   tracked in CLAUDE.md, deliberately not bundled here.
