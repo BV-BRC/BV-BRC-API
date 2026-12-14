@@ -55,7 +55,10 @@ function getConfigured () {
       maxConcurrent: cfg.interactiveMaxConcurrent === undefined ? 20 : cfg.interactiveMaxConcurrent,
       maxQueue: cfg.interactiveMaxQueue === undefined ? 20 : cfg.interactiveMaxQueue,
       maxWaitMs: cfg.interactiveMaxWaitMs === undefined ? 1000 : cfg.interactiveMaxWaitMs
-    }
+    },
+    // A request admitted after queueing at least this long gets a log line. The access
+    // log carries the wait of every queued request (see app.js's 'admission' token).
+    slowWaitLogMs: cfg.slowWaitLogMs === undefined ? 250 : cfg.slowWaitLogMs
   }
 }
 
@@ -64,6 +67,7 @@ function getPools () {
     const cfg = getConfigured()
     pools = {
       enabled: cfg.enabled,
+      slowWaitLogMs: cfg.slowWaitLogMs,
       heavy: new Pool('heavy', cfg.heavy),
       interactive: new Pool('interactive', cfg.interactive)
     }
@@ -100,6 +104,19 @@ function classify (req) {
   return 'interactive'
 }
 
+/** Same id the access log prints, so admission lines join to it. */
+function requestId (req) {
+  return (req.headers && req.headers['x-request-id']) || req.requestId || '-'
+}
+
+/**
+ * Access-log suffix: ` adm=<category>:<ms>` for a request that queued, '' otherwise, so
+ * lines for requests admitted immediately are unchanged.
+ */
+function admissionLogToken (req) {
+  return req.admissionWaitMs > 0 ? ` adm=${req.queryCategory}:${req.admissionWaitMs}` : ''
+}
+
 /** Per-pool snapshot for /stats. */
 function getAdmissionStats () {
   const p = getPools()
@@ -132,6 +149,10 @@ module.exports = function QueryClassifier (req, res, next) {
     isAbandoned: () => res.writableEnded || res.destroyed || req.aborted === true
   })
     .then((release) => {
+      req.admissionWaitMs = release.waitMs || 0
+      if (req.admissionWaitMs >= p.slowWaitLogMs && req.admissionWaitMs > 0) {
+        console.log(`[${new Date().toISOString()}] [Admission] slow wait category=${req.queryCategory} pool=${pool.name} waited=${req.admissionWaitMs}ms active=${pool.active}/${pool.maxConcurrent} depth=${pool.depth}/${pool.maxQueue} rid=${requestId(req)}`)
+      }
       let released = false
       const releaseOnce = () => {
         if (released) {
@@ -160,7 +181,8 @@ module.exports = function QueryClassifier (req, res, next) {
           }
           return
         }
-        console.log(`[Admission] rejected category=${req.queryCategory} reason=${err.reason} pool=${err.pool} rid=${req.requestId || '-'}`)
+        req.admissionWaitMs = err.waitedMs || 0
+        console.log(`[${new Date().toISOString()}] [Admission] rejected category=${req.queryCategory} reason=${err.reason} pool=${err.pool} waited=${req.admissionWaitMs}ms active=${err.active}/${pool.maxConcurrent} depth=${err.depth}/${pool.maxQueue} rid=${requestId(req)}`)
         if (!res.headersSent) {
           res.setHeader('Retry-After', String(err.retryAfterSeconds))
         }
@@ -175,5 +197,6 @@ module.exports = function QueryClassifier (req, res, next) {
 
 module.exports.classify = classify
 module.exports.getAdmissionStats = getAdmissionStats
+module.exports.admissionLogToken = admissionLogToken
 module.exports.resetPools = resetPools
 module.exports.HEAVY_ROWS_THRESHOLD = HEAVY_ROWS_THRESHOLD

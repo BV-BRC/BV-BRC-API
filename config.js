@@ -179,7 +179,9 @@ const defaults = {
     heavyMaxWaitMs: 10000,
     interactiveMaxConcurrent: 20,
     interactiveMaxQueue: 20,
-    interactiveMaxWaitMs: 1000
+    interactiveMaxWaitMs: 1000,
+    // Log a line for any request admitted after queueing at least this long.
+    slowWaitLogMs: 250
   },
 
   // Cross-collection join admission. See lib/joinResolver.js and

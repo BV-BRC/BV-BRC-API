@@ -871,6 +871,34 @@ against alpha's lighter load would bake in the wrong numbers. Expect to revisit
 `heavyMaxConcurrent` / `interactiveMaxConcurrent` and the worker count together — they
 multiply, so changing one without the other moves the real limit unexpectedly.
 
+### Reading admission control from the logs
+
+With `queryAdmission.enabled: true`, three things appear in the worker's stdout log, all
+keyed by the same `rid` as the access log:
+
+```
+[ISO] [Admission] rejected category=heavy reason=queue_full pool=heavy waited=0ms active=3/3 depth=6/6 rid=…
+[ISO] [Admission] slow wait category=interactive pool=interactive waited=815ms active=20/20 depth=4/20 rid=…
+[ISO] ::1 GET /… 200 1495.652 [QUERY 673] ms - 1700088 <unauth> rid=… adm=interactive:815
+```
+
+- **`rejected`**: every 429 from admission (`queue_full` or `wait_timeout`).
+- **`slow wait`**: a request admitted after queueing at least `queryAdmission.slowWaitLogMs`
+  (default 250 ms).
+- **` adm=<category>:<ms>`** on the access line: any request that queued at all. Lines for
+  requests admitted at once are unchanged. It is part of the `request-id` morgan token
+  because morgan prints `-` for an empty token.
+
+`/stats` adds `waited_admitted_total`, `wait_ms_total` and `wait_ms_max` per pool (queued
+admissions only; mean queued wait = total / count). Rejection lines before this change had
+no timestamp and no occupancy; alpha's pm2 config does not add `log_date_format`.
+Nothing is logged while admission is disabled.
+
+**Ganglia:** `scripts/admission-ganglia.js`, run from cron once a minute on each API host,
+publishes the pool gauges, per-minute rates and mean queued wait via `gmetric` (group
+`p3api_admission`). It samples `/stats` repeatedly to cover every worker. Install and
+metric reference: `Docs/ADMISSION_GANGLIA.md`.
+
 ### `Retry-After` must stay in `EXPOSED_HEADERS`
 
 `app.js`'s terminal error handler sets `Retry-After` on every 429 and 503 — admission

@@ -258,3 +258,128 @@ describe('QueryClassifier', () => {
     assert.property(stats.interactive, 'depth')
   })
 })
+
+describe('admission wait-time accounting', () => {
+  it('release.waitMs is 0 for an immediate admission and the queued time otherwise', async () => {
+    const pool = new Pool('t', { maxConcurrent: 1, maxQueue: 2, maxWaitMs: 2000 })
+    const r1 = await pool.acquire()
+    assert.strictEqual(r1.waitMs, 0)
+
+    const p2 = pool.acquire()
+    await sleep(60)
+    r1()
+    const r2 = await p2
+    assert.isAtLeast(r2.waitMs, 40)
+    assert.isBelow(r2.waitMs, 1000)
+    r2()
+
+    const s = pool.stats()
+    assert.strictEqual(s.waited_admitted_total, 1, 'only the queued admission counts')
+    assert.strictEqual(s.wait_ms_total, r2.waitMs)
+    assert.strictEqual(s.wait_ms_max, r2.waitMs)
+  })
+
+  it('rejections carry how long they waited and the pool occupancy', async () => {
+    const pool = new Pool('t', { maxConcurrent: 1, maxQueue: 1, maxWaitMs: 50 })
+    const r1 = await pool.acquire()
+    const timedOut = pool.acquire().catch((e) => e)
+    const full = await pool.acquire().catch((e) => e)
+    assert.strictEqual(full.reason, 'queue_full')
+    assert.strictEqual(full.waitedMs, 0)
+    assert.strictEqual(full.active, 1)
+    assert.strictEqual(full.depth, 1)
+
+    const t = await timedOut
+    assert.strictEqual(t.reason, 'wait_timeout')
+    assert.isAtLeast(t.waitedMs, 45)
+    r1()
+  })
+})
+
+describe('QueryClassifier wait logging', () => {
+  const EventEmitter = require('events')
+  const Config = require('../../config')
+  let saved
+  let logged
+  let origLog
+
+  function fakeReqRes (rid) {
+    const req = { call_method: 'query', call_params: ['&q=*:*&rows=25'], headers: { 'x-request-id': rid } }
+    const res = new EventEmitter()
+    res.setHeader = () => {}
+    res.headersSent = false
+    return { req, res }
+  }
+
+  function run (rid) {
+    const { req, res } = fakeReqRes(rid)
+    const done = new Promise((resolve) => QueryClassifier(req, res, (err) => resolve(err)))
+    return { req, res, done }
+  }
+
+  beforeEach(() => {
+    saved = Config.get('queryAdmission')
+    Config.set('queryAdmission', {
+      enabled: true,
+      interactiveMaxConcurrent: 1,
+      interactiveMaxQueue: 1,
+      interactiveMaxWaitMs: 2000,
+      slowWaitLogMs: 30
+    })
+    QueryClassifier.resetPools()
+    logged = []
+    origLog = console.log
+    console.log = (line) => { logged.push(String(line)) }
+  })
+
+  afterEach(() => {
+    console.log = origLog
+    Config.set('queryAdmission', saved)
+    QueryClassifier.resetPools()
+  })
+
+  it('logs a timestamped slow-wait line and sets the access-log suffix', async () => {
+    const a = run('rid-a')
+    await a.done
+    assert.strictEqual(a.req.admissionWaitMs, 0)
+    assert.strictEqual(QueryClassifier.admissionLogToken(a.req), '', 'unqueued lines are unchanged')
+
+    const b = run('rid-b')
+    await sleep(60)
+    a.res.emit('close')
+    await b.done
+    b.res.emit('close')
+
+    assert.isAtLeast(b.req.admissionWaitMs, 40)
+    assert.match(QueryClassifier.admissionLogToken(b.req), /^ adm=interactive:\d+$/)
+    const slow = logged.filter((l) => l.includes('[Admission] slow wait'))
+    assert.lengthOf(slow, 1)
+    assert.match(slow[0], /^\[\d{4}-\d\d-\d\dT[\d:.]+Z\] \[Admission\] slow wait category=interactive pool=interactive waited=\d+ms active=1\/1 depth=0\/1 rid=rid-b$/)
+  })
+
+  it('does not log a wait below the threshold', async () => {
+    const a = run('rid-a')
+    await a.done
+    const b = run('rid-b')
+    a.res.emit('close')
+    await b.done
+    b.res.emit('close')
+    assert.isBelow(b.req.admissionWaitMs, 30)
+    assert.lengthOf(logged.filter((l) => l.includes('slow wait')), 0)
+  })
+
+  it('logs rejections with a timestamp, wait and occupancy', async () => {
+    const a = run('rid-a')
+    await a.done
+    const b = run('rid-b') // queued
+    const c = run('rid-c') // queue full
+    const err = await c.done
+    assert.strictEqual(err.status, 429)
+    const rej = logged.filter((l) => l.includes('[Admission] rejected'))
+    assert.lengthOf(rej, 1)
+    assert.match(rej[0], /^\[\d{4}-\d\d-\d\dT[\d:.]+Z\] \[Admission\] rejected category=interactive reason=queue_full pool=interactive waited=0ms active=1\/1 depth=1\/1 rid=rid-c$/)
+    a.res.emit('close')
+    await b.done
+    b.res.emit('close')
+  })
+})
