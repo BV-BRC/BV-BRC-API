@@ -76,7 +76,8 @@ function parseArgs (argv) {
 }
 
 function fetchStats (base) {
-  const url = new URL('/stats', base)
+  // Append to the base path: new URL('/stats', base) would drop a path like /api.
+  const url = new URL(base.replace(/\/+$/, '') + '/stats')
   const lib = url.protocol === 'https:' ? https : http
   return new Promise((resolve, reject) => {
     const req = lib.get(url, { agent: false, headers: { 'User-Agent': 'bvbrc-api-ganglia/1' }, timeout: 5000 }, (res) => {
