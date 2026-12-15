@@ -86,7 +86,7 @@ data), matching what `fl=*` already returns in JSON.
 `limit(0)` used to return the default 25 rows. It now sends `rows=0`, so the response
 carries the count (and any facets) but no documents — the usual meaning, and the cheap way
 to ask "how many?". **Clients that used `limit(0)` to mean "default page" must change it**
-(see §9 — the BV-BRC website has one such call).
+(the BV-BRC website had one such call, fixed in BV-BRC-Web #1663).
 
 ### Values with special characters work in RQL
 
@@ -366,9 +366,10 @@ Cron at 01:30; the cache TTL is 26 h so a late run cannot race its own expiry.
 
 - [ ] Re-measure the counts in the header.
 - [ ] **Decide the disclosure question** (§5) — ACL enumeration and `/test/distributed-query`.
-- [ ] **Website first:** `FeatureOverview.js` uses `limit(0)` for the UniProt lookup; on this
-      release it returns no rows, so the link disappears. Change it to `limit(1)` (or larger)
-      before or with the deploy.
+- [ ] **Website first:** `FeatureOverview.js` used `limit(0)` for the UniProt lookup; on this
+      release that returns no rows, so the link would disappear. Fixed in BV-BRC-Web #1663
+      (merged to the website's `alpha` 2026-12-14). Deploy it to the production website
+      before or with this release.
 - [ ] Keep `rql.strictRangeOperators` **off** until the production website uses `between()`
       for inclusive bounds.
 - [ ] Enable `queryAdmission` only once the website handles `429` + `Retry-After`.
