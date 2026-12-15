@@ -1,8 +1,8 @@
 # Release notes — `alpha` → `master`
 
-**Range:** `master 6397c6cf` → `alpha 2d535a5a`
-**Measured:** 2026-10-30 · **130 commits**, 0 behind (fast-forward) · **96 files**,
-+19,057 / −301 · **44 merged PRs** (#206–#263) · work spanning 2026-08-24 → 2026-10-29
+**Range:** `master 6397c6cf` → `alpha 60166a97`
+**Measured:** 2026-12-15 · **224 commits**, 0 behind (fast-forward) · **184 files**,
++29,271 / −35,602 · **88 merged PRs** (#206–#312) · work spanning 2026-08-25 → 2026-12-15
 
 Re-measure before publishing — these numbers move:
 
@@ -11,23 +11,22 @@ git rev-list --left-right --count upstream/master...upstream/alpha
 git diff --shortstat upstream/master...upstream/alpha
 ```
 
-Of the lines added, **6,147 across 31 files are tests**. That ratio is the honest summary
-of this release: most of it is hardening, and most of the hardening is pinned by a
-regression test that fails against the old code.
+The deletions are mostly the retired download bundler and its fixtures (one `.faa` fixture
+alone is 28,590 lines), not churn. Of the lines added, **9,813 across 63 files are tests**.
+Most of this release is hardening, and most of the hardening is pinned by a regression test
+that fails against the old code.
 
 > **Scope note.** This document covers the whole `master`→`alpha` delta and is the
-> publication candidate. `Docs/RELEASE_NOTES_DRAFT.md` is the older working scratchpad
-> that accumulated items as they landed; it is superseded by this file.
+> publication candidate. `Docs/RELEASE_NOTES_DRAFT.md` is an older scratchpad, superseded.
+> §7 is for operators and should not be published as-is; §9 is the pre-publication checklist.
 
 ---
 
 ## 1. Headline
 
-Two sentences for a release announcement:
-
 > The API now **protects itself under load** and **fails loudly instead of silently**.
-> Downloads that previously timed out, truncated, or returned different data on each run
-> now complete correctly.
+> Downloads that previously timed out, truncated, came back empty, or returned different
+> data on each run now complete correctly, and faster.
 
 Everything below is detail.
 
@@ -35,101 +34,155 @@ Everything below is detail.
 
 ## 2. What users will notice
 
+### Downloads that came back empty now work
+
+On the current production API, a streaming download without an explicit `sort()` returns
+**HTTP 200 with zero bytes**: Solr rejects the cursor and the error path ends the stream
+silently. The API now adds the collection's unique key to the sort automatically, so these
+downloads return data. A download that was reset mid-stream by a stale connection used to
+end the same way (header, no rows); it is now retried once on a fresh connection.
+
 ### Bulk downloads of broad taxa now work
 
 Downloads covering very large taxa — all Viruses, all Bacteria, Coronaviridae — used to
 fail after about two minutes with a gateway timeout, or produce a truncated file with no
-error at all. They now complete.
+error. They now complete. A 2,500,000-record protein FASTA download of taxon 10239 was
+verified end to end through a browser and Cloudflare; the same query at `limit(10000)` went
+from **HTTP 524 after 125 s** to **HTTP 200 in ~5 s**. (Requires
+`joinResolution.batchedDownloads`; see §7.)
 
-A 2,500,000-record protein FASTA download of taxon 10239 was verified end to end through
-a browser and Cloudflare. The same query at `limit(10000)` went from **HTTP 524 after
-125 s** to **HTTP 200 in ~5 s**.
+### Large downloads are faster
+
+Streaming downloads now fetch pages sized by bytes rather than a fixed 2,000 rows, and
+request the next page while writing the current one. At 2,000 rows a 200,000-row download
+made 100 sequential Solr requests; it now makes about 8. Measured on alpha from a
+well-connected host: a subsystem TSV download in 5–6 s against production's 11 s, a
+genome_feature download in 8 s against 14 s.
 
 ### Repeated downloads return the same records
 
 A download whose filter spanned a very large taxon could return a *different* subset of
-records on each run — correct record count, no error, different rows. Three runs of one
-`limit(5000)` download differed in **~75% of their records**. Identical requests now
-return identical results.
+records on each run — correct count, no error, different rows (~75% differed across three
+runs of one `limit(5000)` download). Identical requests now return identical results.
 
 **If you downloaded broad-taxon data before this release:** the files were complete in
 count but not reproducible. Re-download if exact reproducibility matters.
 
-One limitation worth stating: on this path `sort()` orders records *within* each internal
-slice, not globally across the whole file. Results are deterministic and complete; they
-are not globally sorted. Ordinary (non-batched) downloads are unaffected.
+On this path `sort()` orders records *within* each internal slice, not globally. Results
+are deterministic and complete; they are not globally sorted. Ordinary downloads are
+unaffected.
 
-### Very broad queries are now refused quickly instead of failing slowly
+### Tabular downloads include every column
+
+TSV, CSV and Excel downloads without `select()` used to take their columns from the
+**first row only**, so a field that row lacked was dropped from the whole file. Measured on
+a 40-genome subsystem download: 7,549 `gene` values and 30,699 `refseq_locus_tag` values
+were silently missing. Columns now come from the collection's schema. **Visible change:**
+columns that no row fills now appear, empty (for example `user_read`/`user_write` on public
+data), matching what `fl=*` already returns in JSON.
+
+### `limit(0)` now means zero rows
+
+`limit(0)` used to return the default 25 rows. It now sends `rows=0`, so the response
+carries the count (and any facets) but no documents — the usual meaning, and the cheap way
+to ask "how many?". **Clients that used `limit(0)` to mean "default page" must change it**
+(see §9 — the BV-BRC website has one such call).
+
+### Values with special characters work in RQL
+
+Values containing parentheses, apostrophes, `&`, `<` or `>` were mangled on several paths
+(nested queries re-encoded them, `%3C`/`%3E` became operators, `eq` and `in` encoded
+differently, some filters were dropped by parameter handling). These are fixed. The client
+rules for quoting and encoding values are in `Docs/RQL_VALUES.md`.
+
+New operator: **`exact(field,value[,cs|ci])`** for whole-value equality (`eq()` on text
+fields is a phrase match), documented in `Docs/RQL_EXACT.md`. `keyword()` now works inside
+`genome()` joins.
+
+### Range operators: a fix behind a switch
+
+`gt`/`ge`/`lt`/`le` have always emitted swapped Solr brackets (`gt` behaved as ≥, `ge` as >,
+and so on). The fix ships **off** (`rql.strictRangeOperators`) because existing clients
+depend on the old behaviour. Clients should use `between(f,x,*)` / `between(f,*,x)`, which
+is correct either way; once they do, the switch can be turned on and `/capabilities`
+advertises `rql_strict_range`. Plan: `Docs/RQL_RANGE_OPERATORS.md`.
+
+### Very broad queries are refused quickly instead of failing slowly
 
 A query whose genome set is too large to process returns **HTTP 400** in about a second,
 with a message naming the count and a machine-readable `join_too_broad` code, rather than
 consuming cluster resources and timing out. Client guidance: `Docs/CLIENT-join-too-broad.md`.
 
+### New endpoints and parameters
+
+- **`GET /:collection/fields`** — field discovery: type, and whether each field is
+  returnable, filterable, sortable and facetable.
+- **`GET /capabilities`** — feature flags a client can test (e.g. `rql_strict_range`).
+- **`http_filename`** — names the downloaded file.
+- **`http_target_filter`** — for cross-collection downloads, a filter on the target records
+  (e.g. only some segments' contigs).
+- **Cross-collection downloads** — download from one collection using another's filter
+  (e.g. protein FASTA for a Specialty Genes grid) in one request.
+- FASTA header format strings (`http_fasta_header`) and opt-in strict field validation.
+
 ### Interrupted downloads must be restarted, not resumed
 
-**This is a limitation, not a change** — it is stated because the failure is confusing.
+**A limitation, not a change**, stated because the failure is confusing.
 
-> The API streams query results as they are generated, so a download has no fixed size
-> and no stable byte positions. HTTP range requests are not supported. If a browser
-> download is interrupted, **"Resume" produces an empty file** — restart it instead.
->
-> For very large or unattended transfers, prefer the BV-BRC command-line toolkit, which
-> handles retries more robustly than a browser can.
-
-Chrome offers a Resume button, the user clicks it, and gets a zero-byte file with no
-error — which reads as a server bug and is not one. We cannot suppress the button:
-`Accept-Ranges: none` is the standard "do not try" signal and Chrome ignores it for this
-purpose (measured). Background: `PLAN_TWO_PHASE_DOWNLOAD.md` §6a.
+> The API streams results as they are generated, so a download has no fixed size and no
+> stable byte positions. HTTP range requests are not supported. If a browser download is
+> interrupted, **"Resume" produces an empty file** — restart it instead. For very large or
+> unattended transfers, prefer the BV-BRC command-line toolkit.
 
 ### GenBank downloads must target `/genome/`
 
-Requesting GenBank from a feature-level collection now returns a clear **400** pointing at
-`/genome/`, instead of streaming millions of feature documents to recover a genome id
-list. Update any saved links.
+Requesting GenBank from a feature-level collection returns a clear **400** pointing at
+`/genome/`, instead of streaming millions of feature documents to recover a genome list.
 
 ### Contig FASTA headers changed format
 
-FASTA downloads from `genome_sequence` (contigs) use the shared header formatter, so their
-header layout changes. **Feature FASTA headers (protein and DNA, from `genome_feature`)
-are unchanged**; verified byte-identical against production on 2026-12-14.
+FASTA downloads from `genome_sequence` (contigs) use the shared header formatter.
+**Feature FASTA headers (protein and DNA) are unchanged**; verified byte-identical against
+production on 2026-12-14.
 
 ```
 before: >accn|CP002871   Mycobacterium tuberculosis HKBS1, complete genome.   [Mycobacterium tuberculosis HKBS1 | 1010834.3]
 after:  >accn|CP002871| Mycobacterium tuberculosis HKBS1, complete genome. [Mycobacterium tuberculosis HKBS1 | 1010834.3]
 ```
 
-The accession is now closed with `|`, and the description and the bracketed context are
-separated by one space instead of three. This is intended; it matches the feature-header
-layout. Scripts that split contig headers on runs of three spaces must instead split the
-id at `|` and treat everything up to `[` as the description.
+Scripts that split contig headers on runs of three spaces must instead split the id at `|`
+and treat everything up to `[` as the description.
 
 ### Under heavy load, some requests may be shed with `429`
 
-Admission control is implemented but **ships disabled**. When enabled, a burst of
-concurrent downloads is shed with `429` and a `Retry-After` header rather than being
-allowed to starve interactive traffic. Heavy downloads and interactive queries use
-separate pools, so a user browsing the site is unaffected by someone else's downloads.
-
-Clients must honour `Retry-After` — the contract is `Docs/CLIENT-429.md`, and implementing
-it in clients is what unblocks enabling this in production.
+Admission control ships **disabled**. When enabled, a burst of concurrent downloads is
+queued briefly and then shed with `429` and a `Retry-After` header, rather than starving
+interactive traffic. Downloads and interactive queries use separate pools. Clients must
+honour `Retry-After` — the contract is `Docs/CLIENT-429.md`.
 
 ---
 
 ## 3. Correctness fixes — previously plausible-looking wrong output
 
-**This is the section that matters most for anyone who already downloaded data.** Each of
-these returned HTTP 200 with a well-formed but *wrong* body, so nothing flagged them.
+**The section that matters most for anyone who already downloaded data.** Each returned
+HTTP 200 with a well-formed but *wrong* body.
 
 | defect | symptom |
 |---|---|
+| Streaming download without `sort()` | HTTP 200, zero bytes |
+| Stale pooled Solr connection reset mid-download | HTTP 200, header document only, no rows |
+| Multi-byte UTF-8 character split across network chunks | U+FFFD replacement characters in the data |
+| Tabular serializers took columns from the first row | fields missing from TSV/CSV/Excel whenever the first row lacked them |
 | Batched-join downloads ignored `sort` | identical requests returned ~75% different records |
-| Merge comparator used ICU collation, not Solr's UTF-8 byte order | sorted distributed results interleaved wrongly — 7 out-of-order positions in 25,000 rows |
-| Shard pages were GETs | a filter over ~148+ ids hit the shard's 8 KB header limit; client saw HTTP 200 with a one-byte body |
-| Join enrichment cache was not permission-scoped | one user's private genome data served to another from a warm cache |
-| `multiQuery` stored sub-query failures as results | an inner 500's error text was parsed into the caller's result slot inside an outer 200 |
+| Merge comparator used ICU collation, not Solr's byte order | sorted distributed results out of order (7 positions in 25,000 rows) |
+| Shard pages were GETs | filters past ~148 ids: HTTP 200 with a one-byte body |
+| Join enrichment cache not permission-scoped | **one user's private genome data served to another** |
+| Enrichment overwrote native fields | `genome_sequence.segment` returned the genome's list, not the contig's |
+| `multiQuery` stored sub-query failures as results | an inner 500's text parsed into the caller's result |
+| RQL nested negation; parameter handling dropped some filters | wrong result sets for those query shapes |
 
-The enrichment leak was a **live cross-user read**, not a latent one, and is the single
-most important item in this table for anyone assessing disclosure obligations.
+The enrichment leak was a **live cross-user read**, not a latent one, and is the most
+important item here for anyone assessing disclosure obligations.
 
 ---
 
@@ -137,34 +190,35 @@ most important item in this table for anyone assessing disclosure obligations.
 
 ### Worker crashes from internal HTTP self-calls — eliminated
 
-The API called its own listening port at 17 sites. Over a 36-hour production window that
-was **33% of all traffic** (33,101 requests, 615,681 s cumulative).
-
-Beyond the waste, it was crashing workers. An inner error returned plain text, `JSON.parse`
-threw inside an unhandled promise, `--unhandled-rejections=strict` turned that into an
-`uncaughtException` which `app.js` swallowed, the request hung holding a worker slot, and
-the *next* Solr-backed request aborted the process on a corrupted `async_hooks` state.
-Reproduced 3/3 from two unauthenticated GETs.
-
-Converted to in-process calls: `multiQuery`, `dataRouter`, `ExpandingQuery`. Two separate
-reproducible worker aborts fixed. **Ten RPC sites remain deferred** — their identity model
-is client-supplied and converting them is a design change, not a transport change.
+The API called its own listening port at 17 sites — **33% of all traffic** over a 36-hour
+production window (33,101 requests, 615,681 s cumulative). An inner error returned plain
+text, `JSON.parse` threw inside an unhandled promise, the request hung holding a worker
+slot, and the *next* Solr-backed request aborted the process. Reproduced 3/3 from two
+unauthenticated GETs. Converted to in-process calls: `multiQuery`, `dataRouter`,
+`ExpandingQuery`. **Ten RPC sites remain deferred** (their identity model is client-supplied).
 
 ### Every outbound request now has a deadline
 
-A stalled connection previously hung ~166 s with no timeout — long enough for Cloudflare's
-~100 s limit to fire first, so users saw a 524 while the worker still held a socket.
+A stalled connection previously hung ~166 s — long enough for Cloudflare's ~100 s limit to
+fire first, so users saw a 524 while the worker still held a socket. The deadline is armed
+at request *creation*, so it also bounds time **queued** for a socket.
+`HTTP_REQUEST_TIMEOUT_MS`, default 120000.
 
-The deadline is armed at request *creation*, not on the socket, so it also bounds time
-spent **queued** for a socket — which a socket timeout does not. `HTTP_REQUEST_TIMEOUT_MS`,
-default 120000.
+### Connection hygiene
+
+- Pooled Solr sockets now expire after 4 s idle (`SOLR_AGENT_IDLE_TIMEOUT_MS`), below
+  HAProxy's 10 s keep-alive, which was closing sockets the API then reused
+  (`socket hang up`).
+- The HTTP server's keep-alive timeout is 65 s, above nginx's 60 s, so nginx never reuses a
+  connection Node is closing (`upstream prematurely closed` in nginx's log).
+- **Graceful shutdown:** on reload or restart, a worker stops accepting connections and
+  lets in-flight requests finish (up to 30 s) instead of cutting them off.
+- Solr error logs no longer print credentials embedded in the Solr URL.
 
 ### Other
 
-- Upstream Solr timeouts now return **504**, not 500.
-- Solr `429` responses are handled as back-pressure rather than retried as transport errors.
-- A `--stack-size` of 65536 exceeded the OS thread stack, so V8's guard never fired and
-  deep recursion segfaulted the worker instead of throwing `RangeError`. Now 7000.
+- Upstream Solr timeouts return **504**, not 500; Solr `429`s are treated as back-pressure.
+- Raw Solr error dumps are no longer returned to clients.
 
 ---
 
@@ -172,48 +226,42 @@ default 120000.
 
 ### Fixed
 
-**Anonymous account enumeration via ACL faceting.** Permission enforcement is row-level
-only, and facet counts are computed over the whole permission-filtered DocSet — so a facet
-over `user_read` returned a ranked list of account names. Measured with **no credentials**:
-100 names by default, **30,513** with `facet.limit=-1`.
+**Anonymous account enumeration via ACL faceting.** A facet over `user_read` returned a
+ranked list of account names — with **no credentials**, 100 by default and **30,513** with
+`facet.limit=-1`. ACL fields are now rejected (400) as facet, group, sort and stats fields.
 
-Now rejected with 400 when `owner`/`user_read`/`user_write` appear as the value of
-`facet.field`, `facet.pivot`, `facet.range`, `facet.interval`, `group.field`, `sort`, or
-`stats.field`. Verified live, including the raw Solr-format path that bypasses the RQL
-parser.
+**`/test/distributed-query` unmounted.** This test endpoint, mounted on master, ran queries
+**without the permission filter**.
 
-> **Decision needed before publication:** whether to describe this finding in public notes
-> at all. It is fixed on alpha but **not on master until this merge ships**, so publishing
-> the detail before the deployment is live would disclose a working attack against
-> production.
+> **Decision needed before publication:** whether to describe either finding publicly.
+> Both are fixed on alpha but **live on master until this merge is deployed**, so publishing
+> the detail first would disclose a working attack against production.
 
-**Also fixed:** CORS credentials gated on an origin allowlist (anonymous cross-origin reads
-stay open — this is a public API); CORS option typos; `Retry-After` added to the exposed
-headers so cross-origin clients can read the server's pacing.
+Also: token validation moved to the `bv-brc-auth` library; CORS credentials gated on an
+origin allowlist (master's options had a typo, `credential`, so credentialed cross-origin
+requests never worked there and nothing changes in practice); `Retry-After` exposed to
+cross-origin clients. `npm audit`: **0 critical** (39 total), down from 2 critical.
 
 ### Still open, deliberately
 
 - **Per-record ACL visibility** — on a record shared with you, its full ACL is readable,
-  and `eq(user_read,<user>)` works as an account-existence oracle. Closing this requires
-  field-level projection filtering, a new concern for this codebase. What shipped removed
-  the part that *scales*.
-- **`rpc/proteinFamily.js`'s `pfs_` cache is not user-scoped** — documented, not fixed; it
-  sits behind the RPC identity model. See CLAUDE.md.
+  and `eq(user_read,<user>)` works as an account-existence oracle. Closing it needs
+  field-level projection filtering. What shipped removed the part that *scales*.
+- **`rpc/proteinFamily.js`'s `pfs_` cache is not user-scoped** — behind the RPC identity
+  model. See CLAUDE.md.
 
 ---
 
 ## 6. Performance
 
-- **Cross-collection joins are resolved locally** where the genome set is small enough,
-  rewriting to a `{!terms}` filter: **769 ms vs 2,447 ms** on a measured 14,317-genome
-  taxon, identical results.
-- **`terms()` filters emit `cache=false`** — **3,952 ms → 676 ms** on a 6,000-id query that
-  co-occurs with another clause. The win is `fq`-versus-`q`, not hash-set-versus-boolean.
-- **`Limiter` recognises both `in()` and `terms()` id lists**, so the two operators get the
-  same `rows` and the same transport. Previously `terms()` was silently routed differently.
-- **Summary endpoints are computed by slicing** when a join is refused, and are
-  cache-warmed nightly. Taxon 11118 (9.5M genomes) previously could not be computed at all
-  — it returned 524 on both alpha and production.
+- **Stream page sizing** (§2): ~12× fewer Solr round trips per large download.
+- **Cross-collection joins resolved locally** where the genome set is small enough:
+  **769 ms vs 2,447 ms** on a 14,317-genome taxon, identical results.
+- **`terms()` filters emit `cache=false`**: **3,952 ms → 676 ms** on a 6,000-id query with
+  another clause.
+- **`Limiter` treats `in()` and `terms()` id lists alike**, so both take the same transport.
+- **Summary endpoints computed by slicing** when a join is refused, and cache-warmed
+  nightly. Taxon 11118 (9.5M genomes) previously could not be computed at all.
 
 ---
 
@@ -221,75 +269,107 @@ headers so cross-origin clients can read the server's pacing.
 
 ### Deployment
 
-**Rolling between these two points requires `npm ci`, not just a checkout** — the manifests
-differ. Verify before restarting:
+1. **`npm ci`, not just a checkout** — the manifests differ (`p3-user` is replaced by
+   `bv-brc-auth`, the download bundler's dependencies are gone). `bv-brc-auth` is a git
+   dependency, so the host needs HTTPS access to github.com. Verify before restarting:
+   ```bash
+   npm ci
+   node -e "require('dojo-declare/declare'); require('./lib/solrjs'); require('bv-brc-auth/validateToken'); console.log('deps OK')"
+   ```
+2. **pm2: set `kill_timeout: 35000`** on every API app. The graceful shutdown waits up to
+   30 s; pm2's default `kill_timeout` is 1.6 s and would SIGKILL the worker first, which
+   also applies to scheduled `cron_restart`s. Add `log_date_format:
+   'YYYY-MM-DD HH:mm:ss.SSS Z'` too, so every log line is timestamped.
+3. `pm2 reload <app>` (not `delete`).
+4. `node scripts/verify-protections.js <base-url>` — it exists because twice a fully green
+   offline suite covered the wrong code path and the bug only appeared on a deployed server.
+5. `node scripts/clear-data-cache.js` (dry run first, then `--yes`) if any `/data`-affecting
+   setting changed (`hiddenPublicTaxa`, `publicOwners`).
 
-```bash
-npm ci
-node -e "require('dojo-declare/declare'); require('./lib/solrjs'); console.log('deps OK')"
+**Rollback** is a checkout of the previous commit plus `npm ci` again — the manifests
+differ in both directions.
+
+Note: pm2 runs `app.js` directly, so the `node` flags in `package.json`'s `start` script
+(`--stack-size`, `--unhandled-rejections`) do not apply to pm2-managed workers, before or
+after this release.
+
+### Configuration: `p3api.conf` overrides MERGE with defaults
+
+nconf merges an object in `p3api.conf` with the same object's defaults in `config.js`; it
+does not replace it. **Renaming or deleting a key in `p3api.conf` does not remove a
+default.** To change one, override it explicitly. This matters for `shards`, whose defaults
+set `replica.type:PULL,replica.type:TLOG` for `genome_feature`, `pathway` and `subsystem`:
+```json
+"shards": { "subsystem": { "preference": "replica.base:random" } }
 ```
-
-Then `pm2 reload`. (`pm2 delete` is not required to pick up new code.)
-
-After deploying, run `node scripts/verify-protections.js <base-url>` — it exercises the
-query path and reports which protections are actually working. It exists because **twice,
-a fully green offline suite covered the wrong code path and the bug only appeared against
-a deployed server.**
 
 ### New configuration
 
-All default to the conservative setting. **Nothing below changes behaviour until switched
-on**, except `joinResolution`, which is on by default.
+Everything ships at the conservative setting except `joinResolution.enabled`, which is on
+by default and changes behaviour immediately (over-broad joins get a 400).
 
 | key | default | effect |
 |---|---|---|
 | `joinResolution.enabled` | `true` | reject/rewrite over-broad cross-collection joins |
-| `joinResolution.batchedDownloads` | `false` | let a refused join stream in bounded slices |
+| `joinResolution.batchedDownloads` | `false` | let a refused join stream in bounded slices (broad-taxon downloads) |
 | `joinResolution.slicedSummary` | `false` | compute `summary_by_taxon` by slicing |
 | `joinResolution.taxonomicRewrite` | `false` | taxon-subtree rewrite with deprecated-genome exclusion |
 | `queryAdmission.enabled` | `false` | bounded concurrency + queue; `429` on overflow |
+| `queryAdmission.*MaxConcurrent / *MaxQueue / *MaxWaitMs` | heavy 3/6/10 s, interactive 20/20/1 s | pool sizes, **per worker** |
+| `queryAdmission.slowWaitLogMs` | `250` | log a line for requests that queued at least this long |
 | `streamDribble.enabled` | `false` | hold back a byte reserve to survive proxy silence limits |
-| `admin.enabled` | `false` | local-only operational endpoints (loopback + token) |
-| `cors_origins` | `[]` | origins allowed **credentialed** cross-origin requests |
+| `rql.strictRangeOperators` | `false` | correct `gt`/`ge`/`lt`/`le` brackets (see §2) |
+| `publicOwners` | `[]` | named owners' private rows served as public |
+| `hiddenPublicTaxa.roots` | `[]` | hide public rows under these taxa (adds a large filter to every query) |
+| `admin.enabled`, `admin.token` | `false` | loopback-only operational endpoints (cache refresh) |
+| `cors_origins` | `[]` | origins allowed credentialed cross-origin requests |
+| `solr.streamChunkSize(s)`, `streamTargetPageBytes`, `streamMaxChunkSize` | 25000 / 32 MB / 25000 | download page sizing |
+
+Removed: `publicGenomeDir` (bundler retired), `joinEnrichment` defaults (now in
+`lib/joinConfig.js`; a `joinEnrichment` block in `p3api.conf` still overrides).
+
+### Admission control: logs and metrics
+
+With `queryAdmission.enabled`, rejections and slow waits are logged with a timestamp, the
+wait time and pool occupancy, and the access log gains ` adm=<pool>:<ms>` for any request
+that queued. `/stats` reports per-pool counters, **for one worker per request**.
+`scripts/admission-ganglia.js` publishes them to Ganglia from cron
+(`Docs/ADMISSION_GANGLIA.md`). **With admission disabled, nothing is counted** — there is no
+dry-run mode; the pools are not consulted at all.
+
+Pool sizes are per worker: cluster-facing limits are slots × workers × instances. Tune them
+on production traffic, not alpha's.
 
 ### Cache warming
 
-`scripts/warm-taxon-summaries.sh` keeps the broad-taxon summaries warm. It requires
-`admin.enabled` plus a token in `p3api.conf`, and **must run against `127.0.0.1`** — the
-admin gate refuses the host's own public address, and more importantly four of the six
-largest taxa take longer than Cloudflare's ~125 s budget, so these fills are impossible
-through the public URL at any speed.
-
-Measured complete run: **53 min for six taxa, 0 failures** (Viruses 22.9 min). Cron at
-01:30; the cached TTL is **26 hours against a 24-hour schedule** so a late run cannot race
-its own expiry.
-
-### Pool sizing is per worker
-
-Alpha runs **3 workers** and the admission pools are per process, so cluster-facing limits
-are slots × workers. `/stats` reports **one worker's** view, not the deployment's. Confirm
-production's worker count separately; do not assume it matches.
-
-**Tuning is deliberately deferred until production runs this** — alpha's lighter load is
-the wrong baseline.
+`scripts/warm-taxon-summaries.sh` keeps the broad-taxon summaries warm. It needs
+`admin.enabled` and a token, and **must run against `127.0.0.1`**: four of the six largest
+taxa take longer than Cloudflare's ~125 s budget. Measured: 53 min for six taxa, 0 failures.
+Cron at 01:30; the cache TTL is 26 h so a late run cannot race its own expiry.
 
 ---
 
 ## 8. Known issues carried forward
 
-- `npm audit` reports advisories whose only remedy is retiring `request-promise`
-  (deprecated upstream, no fix available). Scope is 5 files, one of them production;
-  tracked in CLAUDE.md, deliberately not bundled here.
-- 10 RPC self-call sites remain, including one with a confirmed live worker abort
+- 10 RPC self-call sites remain, including one with a confirmed worker abort
   (`rpc/transcriptomicsGene.js:141`). Deferred behind the RPC identity model.
+- Streaming errors after the first byte still end the response with HTTP 200 (the status is
+  already sent); a mid-download Solr failure produces a truncated file.
+- Distributed-path downloads return rows in a different order on each run (contents
+  identical) unless a `sort()` is given.
+- Admission classification counts a request as heavy by `rows` ≥ 10,000, download flag or
+  stream. A cursor walk with pages just under 10,000 rows is classified interactive.
 
 ---
 
-## 9. Checklist before publishing
+## 9. Checklist before publishing / deploying
 
-- [ ] Re-measure the counts in the header — they move with every merge.
-- [ ] **Decide the ACL disclosure question** (§5). It is fixed on alpha but live on master
-      until this ships.
-- [ ] Confirm production's worker count if any concurrency figures are published (§7).
-- [ ] Decide whether §4 and §6 belong in user-facing notes at all, or only in an
-      operator/changelog edition — most users need §2, §3 and the resume limitation.
+- [ ] Re-measure the counts in the header.
+- [ ] **Decide the disclosure question** (§5) — ACL enumeration and `/test/distributed-query`.
+- [ ] **Website first:** `FeatureOverview.js` uses `limit(0)` for the UniProt lookup; on this
+      release it returns no rows, so the link disappears. Change it to `limit(1)` (or larger)
+      before or with the deploy.
+- [ ] Keep `rql.strictRangeOperators` **off** until the production website uses `between()`
+      for inclusive bounds.
+- [ ] Enable `queryAdmission` only once the website handles `429` + `Retry-After`.
+- [ ] Decide whether §4 and §6 belong in user-facing notes or only an operator changelog.
