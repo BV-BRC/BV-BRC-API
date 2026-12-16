@@ -132,7 +132,8 @@ describe('DistributedQuery Middleware', function () {
 
     function createMockReq (overrides = {}) {
       return {
-        call_method: 'query',
+        // 'stream': a query is never routed distributed without an explicit override
+        call_method: 'stream',
         call_collection: 'genome_feature',
         call_params: ['q=*:*&rows=50000'],
         headers: {},
@@ -359,43 +360,72 @@ describe('DistributedQuery Middleware', function () {
       assert.include(result.reason, '>= threshold')
     })
 
+    describe('a query is never routed distributed automatically', function () {
+      // Page 1 (start=0) would go distributed while pages 2+ go standard, and the two
+      // paths order rows differently: measured 2,578 of 10,000 rows shared on alpha.
+      it('refuses a large first-page query', function () {
+        const d = shouldUseDistributedQuery(createMockReq({ call_method: 'query', call_params: ['q=*:*&rows=25000'] }), baseConfig)
+        assert.isFalse(d.useDistributed)
+        assert.include(d.reason, 'standard path')
+      })
+
+      it('refuses it with a sort too', function () {
+        const req = createMockReq({ call_method: 'query', call_params: ['q=*:*&rows=25000&sort=feature_id+asc'] })
+        assert.isFalse(shouldUseDistributedQuery(req, baseConfig).useDistributed)
+      })
+
+      it('still routes a large stream', function () {
+        assert.isTrue(shouldUseDistributedQuery(createMockReq({ call_params: ['q=*:*&rows=25000'] }), baseConfig).useDistributed)
+      })
+
+      it('honours the X-Distributed-Query header for a query', function () {
+        const req = createMockReq({ call_method: 'query', headers: { 'x-distributed-query': 'true' } })
+        assert.isTrue(shouldUseDistributedQuery(req, baseConfig).useDistributed)
+      })
+
+      it('honours distributed=true for a query', function () {
+        const req = createMockReq({ call_method: 'query', call_params: ['q=*:*&rows=25000&distributed=true'] })
+        assert.isTrue(shouldUseDistributedQuery(req, baseConfig).useDistributed)
+      })
+    })
+
     describe('a paged query takes the standard path', function () {
       // The distributed path always streams from row 0 and emits no next cursor mark,
       // so an offset pager got page 1 again (HTTP 200) and a cursor walk stopped.
       it('refuses an offset query', function () {
-        const d = shouldUseDistributedQuery(createMockReq({ call_params: ['q=*:*&rows=10000&start=10000'] }), baseConfig)
+        const d = shouldUseDistributedQuery(createMockReq({ call_method: 'query', call_params: ['q=*:*&rows=10000&start=10000'] }), baseConfig)
         assert.isFalse(d.useDistributed)
         assert.include(d.reason, 'offset')
       })
 
       it('refuses an offset query even with the header override', function () {
-        const req = createMockReq({ call_params: ['q=*:*&rows=10000&start=10000'], headers: { 'x-distributed-query': 'true' } })
+        const req = createMockReq({ call_method: 'query', call_params: ['q=*:*&rows=10000&start=10000'], headers: { 'x-distributed-query': 'true' } })
         assert.isFalse(shouldUseDistributedQuery(req, baseConfig).useDistributed)
       })
 
       it('refuses an offset query even with distributed=true', function () {
-        const req = createMockReq({ call_params: ['q=*:*&rows=10000&start=10000&distributed=true'] })
+        const req = createMockReq({ call_method: 'query', call_params: ['q=*:*&rows=10000&start=10000&distributed=true'] })
         assert.isFalse(shouldUseDistributedQuery(req, baseConfig).useDistributed)
       })
 
       it('refuses a cursor query (req.cursorMark set by RQLQueryParser)', function () {
-        const d = shouldUseDistributedQuery(createMockReq({ cursorMark: '*', call_params: ['q=*:*&rows=10000&sort=feature_id+asc'] }), baseConfig)
+        const d = shouldUseDistributedQuery(createMockReq({ call_method: 'query', cursorMark: '*', call_params: ['q=*:*&rows=10000&sort=feature_id+asc'] }), baseConfig)
         assert.isFalse(d.useDistributed)
         assert.include(d.reason, 'cursor')
       })
 
       it('refuses a Solr-format cursorMark parameter', function () {
-        const req = createMockReq({ call_params: ['q=*:*&rows=10000&sort=feature_id+asc&cursorMark=AoE%2Fabc'] })
+        const req = createMockReq({ call_method: 'query', call_params: ['q=*:*&rows=10000&sort=feature_id+asc&cursorMark=AoE%2Fabc'] })
         assert.isFalse(shouldUseDistributedQuery(req, baseConfig).useDistributed)
       })
 
-      it('still accepts start=0', function () {
-        const req = createMockReq({ call_params: ['q=*:*&rows=10000&start=0'] })
+      it('still accepts start=0 (explicit override)', function () {
+        const req = createMockReq({ call_method: 'query', call_params: ['q=*:*&rows=10000&start=0'], headers: { 'x-distributed-query': 'true' } })
         assert.isTrue(shouldUseDistributedQuery(req, baseConfig).useDistributed)
       })
 
       it('does not match a field merely ending in "start"', function () {
-        const req = createMockReq({ call_params: ['q=*:*&fq=feature_start=5&rows=10000'] })
+        const req = createMockReq({ call_method: 'query', call_params: ['q=*:*&fq=feature_start=5&rows=10000'], headers: { 'x-distributed-query': 'true' } })
         assert.isTrue(shouldUseDistributedQuery(req, baseConfig).useDistributed)
       })
 
@@ -405,7 +435,7 @@ describe('DistributedQuery Middleware', function () {
       })
 
       it('refuses a query when prewarmShards is disabled (no total for Content-Range)', function () {
-        const d = shouldUseDistributedQuery(createMockReq(), { ...baseConfig, prewarmShards: false })
+        const d = shouldUseDistributedQuery(createMockReq({ call_method: 'query', headers: { 'x-distributed-query': 'true' } }), { ...baseConfig, prewarmShards: false })
         assert.isFalse(d.useDistributed)
         assert.include(d.reason, 'prewarmShards')
       })
@@ -532,7 +562,7 @@ describe('DistributedQuery Middleware', function () {
       // stream must still come out of the middleware owned by the distributed path.
       const res = { results: undefined, set: () => {}, on: () => {} }
       const req = {
-        call_method: 'query',
+        call_method: 'stream',
         call_collection: 'genome_feature',
         call_params: ['q=*:*&fq=annotation:"PATRIC"&rows=50000&sort=feature_id asc'],
         headers: {}

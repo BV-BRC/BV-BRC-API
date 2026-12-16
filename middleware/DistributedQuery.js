@@ -244,6 +244,24 @@ function shouldUseDistributedQuery (req, config) {
     }
   }
 
+  // A QUERY is never routed here automatically -- only streams (downloads) are. The
+  // explicit header / distributed= overrides above still work, for testing.
+  //
+  // Paged queries already take the standard path (start>0, cursor). Routing the FIRST
+  // page here therefore split one pagination across two transports whose row orders
+  // differ: Solr's on the standard path, shard interleave or the API's merge comparator
+  // here. Measured on alpha 2026-12-16, genome_feature taxon 83332, unsorted
+  // limit(10000): page 1 shared 2,578 of 10,000 rows between the two paths, so a
+  // start+limit walk would skip and duplicate rows. A sort on a non-unique field has the
+  // same problem through its ties.
+  //
+  // And it bought nothing for a single response: sorted limit(25000) took 1.7-2.0 s here
+  // against 0.6-1.1 s standard. The parallel fan-out pays off when streaming a large
+  // download, not for one page that is buffered either way.
+  if (req.call_method === 'query') {
+    return { useDistributed: false, reason: 'query uses the standard path; distributed is for streams' }
+  }
+
   const collection = req.call_collection
 
   // Check collection whitelist/blacklist

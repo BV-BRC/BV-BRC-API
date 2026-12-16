@@ -118,3 +118,26 @@ curl -s -D- -o /dev/null -H 'X-Distributed-Query: true' "$B/genome_feature/?$Q&l
 # cursor: expect Content-Range and X-Cursor-Mark
 curl -s -D- -o /dev/null -H 'X-Distributed-Query: true' "$B/genome_feature/?$Q&cursor(*)&limit(10000)" | grep -i 'content-range\|x-cursor-mark'
 ```
+
+## Follow-up: large queries no longer take the distributed path at all
+
+After #315, page 1 of a `start`+`limit` walk (`start=0`) still went distributed while pages
+2+ took the standard path. The two paths order rows differently, so one walk was split across
+two orderings. Measured on alpha, taxon 83332:
+
+| test | result |
+|---|---|
+| unsorted `limit(10000)`, page 1, distributed vs standard | **2,578 of 10,000** rows in common |
+| unsorted `limit(10000)`, standard path, two identical requests | 4,682 of 10,000 in common |
+| sorted `limit(25000)`, distributed vs standard | 1.7–2.0 s vs 0.6–1.1 s |
+
+Now a `query` uses the standard path unless the caller explicitly sends
+`X-Distributed-Query: true` or `distributed=true`. Only streamed downloads are routed
+distributed automatically. For a single response the distributed path was slower anyway.
+
+**Advice for clients that page with `start`+`limit`, which applies on every deployment:**
+the second row of the table shows that unsorted paging is unstable even on the standard path,
+because each request may be answered by a different Solr replica with a different internal
+order. Always send a sort that ends in the collection's unique key (e.g.
+`sort(+genome_id,+feature_id)` on `genome_feature`), or use `cursor()`, which requires one.
+Without that, pages can skip or repeat rows no matter how the server routes them.
