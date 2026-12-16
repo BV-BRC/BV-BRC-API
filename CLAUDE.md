@@ -700,6 +700,19 @@ missing or partial. Write-up for client developers: `Docs/DISTRIBUTED_PAGING_DEF
 Gate: the "paged query" and "carries Content-Range" blocks in
 `tests/test-distributed/test.middleware.spec.js` (11 fail before).
 
+**Follow-up the same day: a `query` is no longer routed distributed at all unless the
+caller asks** (`X-Distributed-Query: true` or `distributed=true`). With pages 2+ on the
+standard path, sending page 1 distributed split one `start`+`limit` walk across two
+transports with different row orders. Measured on alpha with unsorted `limit(10000)`, page 1
+shared **2,578 of 10,000** rows between the two paths, and ties on a non-unique sort diverge the
+same way. It was also slower for a single response: sorted `limit(25000)` took 1.7–2.0 s
+distributed vs 0.6–1.1 s standard. Only streams (downloads) are routed automatically. The
+#315 guards and `Content-Range` still apply to an overridden query. Separately, **unsorted
+paging is unstable even on the standard path alone** (two identical requests shared 4,682
+of 10,000 rows, because each can land on a different replica with a different index order).
+That predates this work and is not fixed; a client that pages needs a sort ending in the
+uniqueKey, or `cursor()`.
+
 ### Shard pages are POSTs — do not convert them back to GET
 
 `ShardCursorStream` sends each cursor page as a **POST with a form-encoded body**. It was the
@@ -965,7 +978,7 @@ node scripts/replay-queries.js /disks1/p3/query_log/<user>@...jsonl http://local
 
 ### Shakedown result (for context)
 
-Five defects were found and fixed (alias resolution, dropped `q=` constraint, backpressure EOF truncation, JSON-stream header crash, facet/group misrouting) and the branch was validated as **result-identical to production** across four user workloads — all remaining diffs are SolrCloud replica drift, not code. Note that not every trace exercises the distributed streaming path: a query only engages it when it targets an enabled collection (`genome_feature`, `genome`, `pathway`, `subsystem`), is a plain `query`/`stream` (no `facet=true`/`group=true`), and has `rows >= minLimitThreshold`. Recent traces whose large queries were facet requests or hit non-enabled collections took the standard path and did not test distributed streaming. Check the `X-Distributed-Query` response header (requires `exposeMetadataHeaders`) to confirm whether a query actually engaged the distributed path.
+Five defects were found and fixed (alias resolution, dropped `q=` constraint, backpressure EOF truncation, JSON-stream header crash, facet/group misrouting) and the branch was validated as **result-identical to production** across four user workloads — all remaining diffs are SolrCloud replica drift, not code. Note that not every trace exercises the distributed streaming path: a query only engages it when it targets an enabled collection (`genome_feature`, `genome`, `pathway`, `subsystem`), is a `stream` (no `facet=true`/`group=true`), and has `rows >= minLimitThreshold`. **Since 2026-12-16 a plain `query` never engages it without an explicit override** (see "Paged queries" below), so replaying a query trace now tests only the standard path unless it sends `X-Distributed-Query: true`. Recent traces whose large queries were facet requests or hit non-enabled collections took the standard path and did not test distributed streaming. Check the `X-Distributed-Query` response header (requires `exposeMetadataHeaders`) to confirm whether a query actually engaged the distributed path.
 
 ## Dependency Security Maintenance
 
