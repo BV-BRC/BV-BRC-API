@@ -1,8 +1,8 @@
 # Release notes — `alpha` → `master`
 
-**Range:** `master 6397c6cf` → `alpha 60166a97`
-**Measured:** 2026-12-15 · **224 commits**, 0 behind (fast-forward) · **184 files**,
-+29,271 / −35,602 · **88 merged PRs** (#206–#312) · work spanning 2026-08-25 → 2026-12-15
+**Range:** `master 6397c6cf` → `alpha bb0adf6e`
+**Measured:** 2026-12-16 · **235 commits**, 0 behind (fast-forward) · **187 files**,
++29,885 / −35,608 · **93 merged PRs** (#206–#317) · work spanning 2026-08-25 → 2026-12-16
 
 Re-measure before publishing — these numbers move:
 
@@ -12,7 +12,7 @@ git diff --shortstat upstream/master...upstream/alpha
 ```
 
 The deletions are mostly the retired download bundler and its fixtures (one `.faa` fixture
-alone is 28,590 lines), not churn. Of the lines added, **9,813 across 63 files are tests**.
+alone is 28,590 lines), not churn. Of the lines added, **10,077 across 59 files under `tests/` are tests**.
 Most of this release is hardening, and most of the hardening is pinned by a regression test
 that fails against the old code.
 
@@ -87,6 +87,28 @@ data), matching what `fl=*` already returns in JSON.
 carries the count (and any facets) but no documents — the usual meaning, and the cheap way
 to ask "how many?". **Clients that used `limit(0)` to mean "default page" must change it**
 (the BV-BRC website had one such call, fixed in BV-BRC-Web #1663).
+
+### Large result pages are paged correctly and always carry `Content-Range`
+
+On production's `p3-api` and `p3-api-internal`, a `genome_feature` query with `limit` ≥ 10,000
+was served by the parallel shard path, which **ignored paging**:
+
+- `limit(N,start)` returned the **first** page again, with HTTP 200. Offset pagers silently
+  received duplicates and missed the rest.
+- `cursor()` returned no next cursor mark, so cursor walks stopped after one page.
+- The response had **no `Content-Range` header**, so clients that read it failed. That is how
+  GenomeAlignment/Mauve broke on alpha.
+
+Now a query (as opposed to a download) always takes the standard path, which pages correctly
+and sends `Content-Range` and `X-Cursor-Mark`. It was also faster there: 0.6–1.1 s vs
+1.7–2.0 s for a 25,000-row page. Downloads still use the parallel path. Explicit
+`X-Distributed-Query: true` / `distributed=true` still forces it for a query, which then
+refuses an offset or cursor and sends `Content-Range`. (#315, #316, #317)
+
+**Clients that page with `start`+`limit` should sort on a key ending in the collection's
+unique key** (e.g. `sort(+genome_id,+feature_id)`), or use `cursor()`. Without that, two
+identical requests can be answered by different replicas in different orders, so pages may
+skip or repeat rows. That has always been true and is not changed by this release; see §8.
 
 ### Values with special characters work in RQL
 
@@ -174,6 +196,7 @@ HTTP 200 with a well-formed but *wrong* body.
 | Multi-byte UTF-8 character split across network chunks | U+FFFD replacement characters in the data |
 | Tabular serializers took columns from the first row | fields missing from TSV/CSV/Excel whenever the first row lacked them |
 | Batched-join downloads ignored `sort` | identical requests returned ~75% different records |
+| Large queries on the parallel shard path ignored `start` and `cursorMark` | `limit(N,start)` with N ≥ 10,000 returned page 1 again; cursor walks stopped; no `Content-Range` (production `genome_feature`) |
 | Merge comparator used ICU collation, not Solr's byte order | sorted distributed results out of order (7 positions in 25,000 rows) |
 | Shard pages were GETs | filters past ~148 ids: HTTP 200 with a one-byte body |
 | Join enrichment cache not permission-scoped | **one user's private genome data served to another** |
@@ -260,6 +283,8 @@ cross-origin clients. `npm audit`: **0 critical** (39 total), down from 2 critic
 - **`terms()` filters emit `cache=false`**: **3,952 ms → 676 ms** on a 6,000-id query with
   another clause.
 - **`Limiter` treats `in()` and `terms()` id lists alike**, so both take the same transport.
+- **Large queries use the standard path**: a sorted 25,000-row page took 0.6–1.1 s there vs
+  1.7–2.0 s on the parallel shard path, which now serves downloads only (§2).
 - **Summary endpoints computed by slicing** when a join is refused, and cache-warmed
   nightly. Taxon 11118 (9.5M genomes) previously could not be computed at all.
 
@@ -325,6 +350,12 @@ by default and changes behaviour immediately (over-broad joins get a 400).
 | `cors_origins` | `[]` | origins allowed credentialed cross-origin requests |
 | `solr.streamChunkSize(s)`, `streamTargetPageBytes`, `streamMaxChunkSize` | 25000 / 32 MB / 25000 | download page sizing |
 
+**`distributedQuery` now routes downloads only.** On production `p3-api` and
+`p3-api-internal`, where it is enabled for `genome_feature`, it no longer handles ordinary
+queries at any size; they take the standard path. Downloads are routed by `rows` ≥
+`minLimitThreshold` as before, and returned byte-identical output to the standard path on
+alpha (JSON and protein FASTA, 25,000 rows). No configuration change is needed.
+
 Removed: `publicGenomeDir` (bundler retired), `joinEnrichment` defaults (now in
 `lib/joinConfig.js`; a `joinEnrichment` block in `p3api.conf` still overrides).
 
@@ -357,6 +388,10 @@ Cron at 01:30; the cache TTL is 26 h so a late run cannot race its own expiry.
   already sent); a mid-download Solr failure produces a truncated file.
 - Distributed-path downloads return rows in a different order on each run (contents
   identical) unless a `sort()` is given.
+- **Unsorted `start`+`limit` paging is unstable on every path.** Two identical unsorted
+  `limit(10000)` requests shared 4,682 of 10,000 rows on alpha, because each can be answered
+  by a different replica with a different index order. Clients that page need a sort ending
+  in the unique key, or `cursor()`.
 - Admission classification counts a request as heavy by `rows` ≥ 10,000, download flag or
   stream. A cursor walk with pages just under 10,000 rows is classified interactive.
 
@@ -370,6 +405,8 @@ Cron at 01:30; the cache TTL is 26 h so a late run cannot race its own expiry.
       release that returns no rows, so the link would disappear. Fixed in BV-BRC-Web #1663
       (merged to the website's `alpha` 2026-12-14). Deploy it to the production website
       before or with this release.
+- [ ] Optional: BV-BRC-Web #1676 makes `bvbrc_js_client` tolerate a missing `Content-Range`.
+      The API now always sends it on queries, so this is defensive rather than required.
 - [ ] Keep `rql.strictRangeOperators` **off** until the production website uses `between()`
       for inclusive bounds.
 - [ ] Enable `queryAdmission` only once the website handles `429` + `Retry-After`.
