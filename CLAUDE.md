@@ -1436,6 +1436,21 @@ script so the lists cannot drift). Deleting one opens a hole that no request can
 (Viruses: ~23 min vs Cloudflare's ~125 s). `--warm[=top6]` overwrites them in place first;
 otherwise the nightly cron does. `--all` deletes them anyway.
 
+### Tokens must not reach the logs (`lib/requestLogging.js`)
+
+- **The 404 handler logs one line**, `[ISO] 404 no route: METHOD /path rid=…`. It used to
+  `console.error('Unable to find router.', req)`, dumping the whole request object (hundreds of
+  lines, **including the `Authorization` header**) for every scanner hit. By 2026-12-16 the
+  production `p3-api.error-*.log` files were 46–55 GB each, and elm's `/disks` was 100% full
+  (no log rotation is configured there). Never pass `req`, `res` or an axios error object to
+  `console.*`: all three carry headers.
+- **The access log's `:url` is redacted.** JBrowse and other GET clients send the token as
+  `?http_authorization=…`, and morgan logged it verbatim (283 lines in the last 1 GB of
+  `p3-api-web`'s log). `app.js` overrides the `url` token with `redactUrl()`. Note that
+  `http-params` does *not* turn `http_authorization` into a header (its allowlist is
+  `accept`, `range`, `content-type`, `download`).
+- Gate: `tests/test-util/test.requestLogging.spec.js`.
+
 ### Other security fixes
 
 - XSS fixes documented in `SECURITY_FIX.md`: parameter name validation in `http-params.js`, error message sanitization in `RQLQueryParser.js`, security headers (CSP, X-Frame-Options, etc.) in `app.js`
