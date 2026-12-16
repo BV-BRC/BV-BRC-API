@@ -687,6 +687,19 @@ curl -X POST http://localhost:3001/test/distributed-query \
 
 The distributed query system requires direct network access to all Solr shard replicas. If some hosts are inaccessible, use `excludeNodes` to filter them out. Each shard must have at least one accessible replica.
 
+### Paged queries take the standard path; the distributed path sets its own Content-Range
+
+The distributed path always streams from row 0 (`stripManagedParams` drops `start` and
+`cursorMark`) and switches `call_method` to `stream`, which `content-range.js` skips. Until
+2026-12-16 that meant `limit(10000,10000)` silently returned page 1 again, `cursor()` got no
+next mark, and no `Content-Range` was sent. That last part crashed `bvbrc_js_client`
+(GenomeAlignment on alpha). Now `shouldUseDistributedQuery` refuses a `query` with
+`start>0`, a cursor, or `prewarmShards: false`, ahead of the overrides. The middleware sets
+`Content-Range` from the prewarm total and falls back to the standard path if that total is
+missing or partial. Write-up for client developers: `Docs/DISTRIBUTED_PAGING_DEFECT-2026-12.md`.
+Gate: the "paged query" and "carries Content-Range" blocks in
+`tests/test-distributed/test.middleware.spec.js` (11 fail before).
+
 ### Shard pages are POSTs — do not convert them back to GET
 
 `ShardCursorStream` sends each cursor page as a **POST with a form-encoded body**. It was the

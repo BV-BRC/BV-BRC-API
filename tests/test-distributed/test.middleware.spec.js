@@ -359,6 +359,63 @@ describe('DistributedQuery Middleware', function () {
       assert.include(result.reason, '>= threshold')
     })
 
+    describe('a paged query takes the standard path', function () {
+      // The distributed path always streams from row 0 and emits no next cursor mark,
+      // so an offset pager got page 1 again (HTTP 200) and a cursor walk stopped.
+      it('refuses an offset query', function () {
+        const d = shouldUseDistributedQuery(createMockReq({ call_params: ['q=*:*&rows=10000&start=10000'] }), baseConfig)
+        assert.isFalse(d.useDistributed)
+        assert.include(d.reason, 'offset')
+      })
+
+      it('refuses an offset query even with the header override', function () {
+        const req = createMockReq({ call_params: ['q=*:*&rows=10000&start=10000'], headers: { 'x-distributed-query': 'true' } })
+        assert.isFalse(shouldUseDistributedQuery(req, baseConfig).useDistributed)
+      })
+
+      it('refuses an offset query even with distributed=true', function () {
+        const req = createMockReq({ call_params: ['q=*:*&rows=10000&start=10000&distributed=true'] })
+        assert.isFalse(shouldUseDistributedQuery(req, baseConfig).useDistributed)
+      })
+
+      it('refuses a cursor query (req.cursorMark set by RQLQueryParser)', function () {
+        const d = shouldUseDistributedQuery(createMockReq({ cursorMark: '*', call_params: ['q=*:*&rows=10000&sort=feature_id+asc'] }), baseConfig)
+        assert.isFalse(d.useDistributed)
+        assert.include(d.reason, 'cursor')
+      })
+
+      it('refuses a Solr-format cursorMark parameter', function () {
+        const req = createMockReq({ call_params: ['q=*:*&rows=10000&sort=feature_id+asc&cursorMark=AoE%2Fabc'] })
+        assert.isFalse(shouldUseDistributedQuery(req, baseConfig).useDistributed)
+      })
+
+      it('still accepts start=0', function () {
+        const req = createMockReq({ call_params: ['q=*:*&rows=10000&start=0'] })
+        assert.isTrue(shouldUseDistributedQuery(req, baseConfig).useDistributed)
+      })
+
+      it('does not match a field merely ending in "start"', function () {
+        const req = createMockReq({ call_params: ['q=*:*&fq=feature_start=5&rows=10000'] })
+        assert.isTrue(shouldUseDistributedQuery(req, baseConfig).useDistributed)
+      })
+
+      it('leaves a stream with an offset alone (neither path honours it)', function () {
+        const req = createMockReq({ call_method: 'stream', call_params: ['q=*:*&rows=10000&start=10000'] })
+        assert.isTrue(shouldUseDistributedQuery(req, baseConfig).useDistributed)
+      })
+
+      it('refuses a query when prewarmShards is disabled (no total for Content-Range)', function () {
+        const d = shouldUseDistributedQuery(createMockReq(), { ...baseConfig, prewarmShards: false })
+        assert.isFalse(d.useDistributed)
+        assert.include(d.reason, 'prewarmShards')
+      })
+
+      it('still accepts a stream when prewarmShards is disabled', function () {
+        const req = createMockReq({ call_method: 'stream' })
+        assert.isTrue(shouldUseDistributedQuery(req, { ...baseConfig, prewarmShards: false }).useDistributed)
+      })
+    })
+
     it('should accept all collections when enabledCollections is empty', function () {
       const config = {
         ...baseConfig,
@@ -489,6 +546,100 @@ describe('DistributedQuery Middleware', function () {
       assert.isOk(res.results && res.results.stream, 'must attach its own stream')
       assert.isNotTrue(res.results.stream.__sentinel, 'must not be the untouched sentinel')
       assert.isTrue(req.skipAPIMethodHandler, 'must claim the request')
+    })
+  })
+
+  describe('a distributed query response carries Content-Range', function () {
+    // content-range.js skips non-'query' requests, and this path switches 'query' to
+    // 'stream', so the header used to be missing. bvbrc_js_client reads it
+    // unconditionally and threw on a successful response (GenomeAlignment on alpha).
+    const DistributedQuery = require('../../middleware/DistributedQuery')
+    const DQManager = require('../../lib/distributed/DistributedQueryManager')
+
+    let savedExecute
+    let metadata
+    let cancelled
+
+    before(function () {
+      savedExecute = DQManager.prototype.executeQuery
+      DQManager.prototype.executeQuery = async function () {
+        return {
+          stream: { on () {}, pipe () {} },
+          metadata: { streamType: 'stub', parallelism: 1, shardCount: 1, prewarmElapsedMs: null, ...metadata },
+          cancel: () => { cancelled = true }
+        }
+      }
+    })
+
+    after(function () {
+      DQManager.prototype.executeQuery = savedExecute
+    })
+
+    beforeEach(function () { cancelled = false })
+
+    const run = (req, res) => new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('middleware never called next()')), 4000)
+      DistributedQuery(req, res, (err) => { clearTimeout(t); resolve(err) })
+    })
+
+    const mkRes = () => {
+      const headers = {}
+      return { headers, results: undefined, set: (k, v) => { headers[k.toLowerCase()] = v }, on: () => {} }
+    }
+    const mkReq = (method, rows = 25000) => ({
+      call_method: method,
+      call_collection: 'genome_feature',
+      call_params: [`q=*:*&fq=genome_id:83332.12&rows=${rows}&sort=feature_id asc`],
+      headers: { 'x-distributed-query': 'true' }
+    })
+
+    it('sets items 0-<total>/<total> when the total is below the limit', async function () {
+      metadata = { totalFound: 4189, prewarmErrors: 0 }
+      const req = mkReq('query'); const res = mkRes()
+      await run(req, res)
+      assert.isTrue(req.skipAPIMethodHandler)
+      assert.equal(res.headers['content-range'], 'items 0-4189/4189')
+    })
+
+    it('caps the range end at the limit', async function () {
+      metadata = { totalFound: 41779, prewarmErrors: 0 }
+      const req = mkReq('query', 25000); const res = mkRes()
+      await run(req, res)
+      assert.equal(res.headers['content-range'], 'items 0-25000/41779')
+    })
+
+    it('reports an empty result as items 0-0/0', async function () {
+      metadata = { totalFound: 0, prewarmErrors: 0 }
+      const req = mkReq('query'); const res = mkRes()
+      await run(req, res)
+      assert.equal(res.headers['content-range'], 'items 0-0/0')
+    })
+
+    it('falls back to the standard path when there is no total', async function () {
+      metadata = { totalFound: null, prewarmErrors: 0 }
+      const req = mkReq('query'); const res = mkRes()
+      await run(req, res)
+      assert.isNotOk(req.skipAPIMethodHandler, 'must not claim the request')
+      assert.equal(req.call_method, 'query')
+      assert.isUndefined(res.headers['content-range'])
+      assert.isUndefined(res.headers['x-distributed-query'])
+      assert.isTrue(cancelled, 'must cancel the abandoned distributed stream')
+    })
+
+    it('falls back when a shard failed its prewarm (total would be short)', async function () {
+      metadata = { totalFound: 30000, prewarmErrors: 1 }
+      const req = mkReq('query'); const res = mkRes()
+      await run(req, res)
+      assert.isNotOk(req.skipAPIMethodHandler)
+      assert.isUndefined(res.headers['content-range'])
+    })
+
+    it('does not set Content-Range on a stream request', async function () {
+      metadata = { totalFound: 41779, prewarmErrors: 0 }
+      const req = mkReq('stream'); const res = mkRes()
+      await run(req, res)
+      assert.isTrue(req.skipAPIMethodHandler)
+      assert.isUndefined(res.headers['content-range'])
     })
   })
 })

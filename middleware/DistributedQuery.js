@@ -190,6 +190,34 @@ function shouldUseDistributedQuery (req, config) {
     return { useDistributed: false, reason: 'unresolved crossCollection join requires standard query path' }
   }
 
+  // A paged QUERY cannot be served by the distributed path. It always streams from row
+  // 0: stripManagedParams drops `start` and `cursorMark`, and no next cursor mark is
+  // produced. Measured on alpha 2026-12-16, genome_feature, taxon 83332, 41,779 rows:
+  //
+  //   limit(10000,10000)      standard: items 10000-20000/41779, page-2 rows
+  //                           distributed: no Content-Range, page-1 rows AGAIN
+  //   cursor(*)&limit(10000)  standard: Content-Range + X-Cursor-Mark
+  //                           distributed: neither -- the cursor walk cannot continue
+  //
+  // An offset pager therefore silently received page 1 over and over, with HTTP 200.
+  // Scoped to call_method 'query': a stream never honours start/cursorMark on either
+  // path, so moving one would change nothing but the transport. Checked before the
+  // overrides because no override makes the distributed path page correctly.
+  if (req.call_method === 'query') {
+    if ((req.cursorMark !== undefined && req.cursorMark !== null) || /(?:^|[&?])cursorMark=/.test(contentQuery)) {
+      return { useDistributed: false, reason: 'cursor pagination requires standard query path' }
+    }
+    const startMatch = contentQuery.match(/(?:^|[&?])start=(\d+)/)
+    if (startMatch && parseInt(startMatch[1], 10) > 0) {
+      return { useDistributed: false, reason: `offset start=${startMatch[1]} requires standard query path` }
+    }
+    // A query response must carry Content-Range, and on this path the total comes only
+    // from the shard prewarm. Without it there is nothing honest to put in the header.
+    if (config.prewarmShards === false) {
+      return { useDistributed: false, reason: 'query needs a total count; prewarmShards is disabled' }
+    }
+  }
+
   // Check for explicit header override
   const headerOverride = req.headers['x-distributed-query']
   if (headerOverride !== undefined) {
@@ -387,6 +415,28 @@ module.exports = async function distributedQueryMiddleware (req, res, next) {
     const setupTime = Date.now() - startTime
     debug(`Distributed query setup completed in ${setupTime}ms, streamType=${queryResult.metadata.streamType}`)
 
+    // A QUERY response must carry Content-Range. content-range.js skips any request whose
+    // call_method is not 'query', and this path switches it to 'stream' below, so the
+    // header used to be omitted -- and clients that read it unconditionally
+    // (bvbrc_js_client's `headers.get('content-range').split`) threw on a successful
+    // response. Set it here from the prewarm total. If the total is missing or partial
+    // (a shard failed its prewarm), fall back to the standard path rather than send a
+    // wrong count.
+    const originalCallMethod = req.call_method
+    let contentRange = null
+    if (originalCallMethod === 'query') {
+      const total = queryResult.metadata.totalFound
+      if (typeof total !== 'number' || queryResult.metadata.prewarmErrors > 0) {
+        console.error(`Distributed query has no reliable total (totalFound=${total}, prewarmErrors=${queryResult.metadata.prewarmErrors}); using standard query path`)
+        if (queryResult.stream && typeof queryResult.stream.on === 'function') {
+          queryResult.stream.on('error', () => {}) // cancel() destroys the stream
+        }
+        if (queryResult.cancel) queryResult.cancel()
+        return next()
+      }
+      contentRange = `items 0-${Math.min(limit, total)}/${total}`
+    }
+
     // Set response headers if configured
     if (config.exposeMetadataHeaders) {
       res.set('X-Distributed-Query', 'true')
@@ -404,8 +454,8 @@ module.exports = async function distributedQueryMiddleware (req, res, next) {
 
     // For large result sets, always use streaming mode
     // This ensures efficient memory usage regardless of original call method
-    const originalCallMethod = req.call_method
     if (originalCallMethod === 'query') {
+      res.set('Content-Range', contentRange)
       req.call_method = 'stream'
       debug('Switched call_method from query to stream for distributed query')
     }
