@@ -101,6 +101,11 @@ app.set('view engine', 'ejs')
 app.enable('etag')
 app.set('etag', 'strong')
 
+// Override morgan's :url so a token passed as ?http_authorization= is never logged.
+logger.token('url', function (req) {
+  return require('./lib/requestLogging').redactUrl(req.originalUrl || req.url)
+})
+
 logger.token('qtime', function (req, res) {
   var from = 'QUERY '
   if (req.cacheHit) {
@@ -285,17 +290,8 @@ app.use('/:dataType/', [
   dataTypeRouter
 ])
 
-// Send 404
-app.use(function (req, res, next) {
-  console.error(`Unable to find router.`, req)
-  res.setHeader('Content-Type', 'application/json')
-  res.status(404)
-  res.send({
-    'status': 404,
-    'message': 'Not Found'
-  })
-  res.end()
-})
+// Send 404 -- one log line, never the request object (see lib/requestLogging.js)
+app.use(require('./lib/requestLogging'))
 
 /*
  * Error fields safe to return to a client, copied onto the JSON body when present.
