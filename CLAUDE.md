@@ -713,6 +713,15 @@ of 10,000 rows, because each can land on a different replica with a different in
 That predates this work and is not fixed; a client that pages needs a sort ending in the
 uniqueKey, or `cursor()`.
 
+**#316 also switched off distributed DOWNLOADS, which is fixed in the follow-up.** A download reaches
+`DistributedQuery` as `call_method: 'query'`; it only becomes `'stream'` in `checkIfStreaming`,
+which runs *later* in the chain (`routes/dataType.js`). #316 refused every `'query'`, so the
+distributed path went idle on alpha. Its tests passed because their fixtures used
+`call_method: 'stream'`, a request shape a download never has at that point. Classification now
+goes through `willStream(req)`, exported from `middleware/stream.js` and shared with
+`checkIfStreaming` so the two cannot drift. **Test routing with `call_method: 'query'` +
+`isDownload`, not `'stream'`.**
+
 ### Shard pages are POSTs — do not convert them back to GET
 
 `ShardCursorStream` sends each cursor page as a **POST with a form-encoded body**. It was the
