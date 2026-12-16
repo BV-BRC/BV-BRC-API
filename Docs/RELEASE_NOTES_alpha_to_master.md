@@ -1,8 +1,8 @@
 # Release notes — `alpha` → `master`
 
-**Range:** `master 6397c6cf` → `alpha bb0adf6e`
-**Measured:** 2026-12-16 · **235 commits**, 0 behind (fast-forward) · **187 files**,
-+29,885 / −35,608 · **93 merged PRs** (#206–#317) · work spanning 2026-08-25 → 2026-12-16
+**Range:** `master 6397c6cf` → `alpha a1bcc8c8`
+**Measured:** 2026-12-16 · **239 commits**, 0 behind (fast-forward) · **189 files**,
++30,079 / −35,619 · **95 merged PRs** (#206–#319) · work spanning 2026-08-25 → 2026-12-16
 
 Re-measure before publishing — these numbers move:
 
@@ -12,7 +12,7 @@ git diff --shortstat upstream/master...upstream/alpha
 ```
 
 The deletions are mostly the retired download bundler and its fixtures (one `.faa` fixture
-alone is 28,590 lines), not churn. Of the lines added, **10,077 across 59 files under `tests/` are tests**.
+alone is 28,590 lines), not churn. Of the lines added, **10,167 across 60 files under `tests/` are tests**.
 Most of this release is hardening, and most of the hardening is pinned by a regression test
 that fails against the old code.
 
@@ -253,6 +253,14 @@ at request *creation*, so it also bounds time **queued** for a socket.
 ranked list of account names — with **no credentials**, 100 by default and **30,513** with
 `facet.limit=-1`. ACL fields are now rejected (400) as facet, group, sort and stats fields.
 
+**Credentials written to the logs.** Every request to an unknown path (scanners hit these
+constantly) dumped the whole request object to the error log, **including its
+`Authorization` header and cookies**. Separately, the access log recorded tokens that
+clients pass in the URL as `?http_authorization=` (JBrowse does this): 283 lines in the last
+1 GB of the website instance's log alone. A 404 now logs one line with no headers or query
+string, and the access log shows `http_authorization=REDACTED`. On production the 404 dumps
+had grown the API error logs to 46–55 GB per worker and helped fill the log disk. (#319)
+
 **`/test/distributed-query` unmounted.** This test endpoint, mounted on master, ran queries
 **without the permission filter**.
 
@@ -317,6 +325,20 @@ differ in both directions.
 Note: pm2 runs `app.js` directly, so the `node` flags in `package.json`'s `start` script
 (`--stack-size`, `--unhandled-rejections`) do not apply to pm2-managed workers, before or
 after this release.
+
+### Logs: rotation, and clearing the tokens already logged
+
+- **Production logs hold tokens until they are cleared.** #319 stops new ones from being
+  written. After deploying, truncate or delete the existing API logs, including
+  `/disks/p3c/logs`, rather than archiving them.
+- **Log rotation was added on elm 2026-12-16.** Until then none was configured, and the
+  production pm2 logs had reached 509 GB, filling `/disks`. It is now `pm2-logrotate` in
+  the production daemon, whose home is **`/disks/p3/pm2-home`**, not `~svcbvbrc/.pm2`.
+  Settings: daily, `max_size 1G`, `retain 30`, compressed. Empty very large logs *before*
+  enabling it on another host: it rotates by copying, so the first pass needs free space
+  equal to every oversized file.
+- **`index-worker.log` is not a pm2 log** (12 GB in the prod checkout) and needs its own
+  rotation.
 
 ### Configuration: `p3api.conf` overrides MERGE with defaults
 
@@ -405,6 +427,8 @@ Cron at 01:30; the cache TTL is 26 h so a late run cannot race its own expiry.
       release that returns no rows, so the link would disappear. Fixed in BV-BRC-Web #1663
       (merged to the website's `alpha` 2026-12-14). Deploy it to the production website
       before or with this release.
+- [ ] **After deploying, clear the existing API logs** on every host running the API; they
+      contain tokens logged before #319 (§5, §7).
 - [ ] Optional: BV-BRC-Web #1676 makes `bvbrc_js_client` tolerate a missing `Content-Range`.
       The API now always sends it on queries, so this is defensive rather than required.
 - [ ] Keep `rql.strictRangeOperators` **off** until the production website uses `between()`
