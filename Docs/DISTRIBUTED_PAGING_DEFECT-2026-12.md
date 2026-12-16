@@ -1,8 +1,8 @@
 # Large-limit queries on alpha: missing Content-Range, ignored offsets and cursors
 
 2026-12-16. For: the synteny graph / GenomeAlignment developer and the BV-BRC-Web
-maintainers. The API fix is in BV-BRC-API PR "Distributed query: page correctly and send
-Content-Range"; the client-side items are listed under "bvbrc_js_client" below.
+maintainers. The API fix is BV-BRC-API PR #315
+(https://github.com/BV-BRC/BV-BRC-API/pull/315); the client-side items are listed under "bvbrc_js_client" below.
 
 ## Symptom
 
