@@ -15,6 +15,7 @@
  * before this middleware runs, so all security controls are preserved.
  */
 
+const { willStream } = require('./stream')
 const debug = require('debug')('p3api-server:middleware/DistributedQuery')
 const Config = require('../config')
 const { getConfig } = require('../lib/distributed/DistributedQueryConfig')
@@ -203,7 +204,11 @@ function shouldUseDistributedQuery (req, config) {
   // Scoped to call_method 'query': a stream never honours start/cursorMark on either
   // path, so moving one would change nothing but the transport. Checked before the
   // overrides because no override makes the distributed path page correctly.
-  if (req.call_method === 'query') {
+  // A download arrives here as 'query' and only becomes 'stream' in checkIfStreaming,
+  // which runs AFTER this middleware -- so classify it the way that will.
+  const pagedQuery = req.call_method === 'query' && !willStream(req)
+
+  if (pagedQuery) {
     if ((req.cursorMark !== undefined && req.cursorMark !== null) || /(?:^|[&?])cursorMark=/.test(contentQuery)) {
       return { useDistributed: false, reason: 'cursor pagination requires standard query path' }
     }
@@ -258,7 +263,11 @@ function shouldUseDistributedQuery (req, config) {
   // And it bought nothing for a single response: sorted limit(25000) took 1.7-2.0 s here
   // against 0.6-1.1 s standard. The parallel fan-out pays off when streaming a large
   // download, not for one page that is buffered either way.
-  if (req.call_method === 'query') {
+  //
+  // `pagedQuery`, not call_method: #316 tested call_method and so also refused every
+  // download, which is still 'query' at this point -- switching the distributed path off
+  // for exactly the traffic it exists for.
+  if (pagedQuery) {
     return { useDistributed: false, reason: 'query uses the standard path; distributed is for streams' }
   }
 
@@ -441,8 +450,9 @@ module.exports = async function distributedQueryMiddleware (req, res, next) {
     // (a shard failed its prewarm), fall back to the standard path rather than send a
     // wrong count.
     const originalCallMethod = req.call_method
+    const pagedQuery = originalCallMethod === 'query' && !willStream(req)
     let contentRange = null
-    if (originalCallMethod === 'query') {
+    if (pagedQuery) {
       const total = queryResult.metadata.totalFound
       if (typeof total !== 'number' || queryResult.metadata.prewarmErrors > 0) {
         console.error(`Distributed query has no reliable total (totalFound=${total}, prewarmErrors=${queryResult.metadata.prewarmErrors}); using standard query path`)
@@ -473,7 +483,7 @@ module.exports = async function distributedQueryMiddleware (req, res, next) {
     // For large result sets, always use streaming mode
     // This ensures efficient memory usage regardless of original call method
     if (originalCallMethod === 'query') {
-      res.set('Content-Range', contentRange)
+      if (contentRange) res.set('Content-Range', contentRange)
       req.call_method = 'stream'
       debug('Switched call_method from query to stream for distributed query')
     }

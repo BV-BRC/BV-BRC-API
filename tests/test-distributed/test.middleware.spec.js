@@ -389,6 +389,50 @@ describe('DistributedQuery Middleware', function () {
       })
     })
 
+    describe('a download is routed as a stream (it is still "query" here)', function () {
+      // DistributedQuery runs BEFORE checkIfStreaming, so a download arrives with
+      // call_method 'query'. #316 refused every 'query' and so silently switched the
+      // distributed path off for downloads -- the traffic it exists for. These use the
+      // real request shape; a fixture with call_method 'stream' never sees this.
+      const dl = (overrides = {}) => createMockReq({
+        call_method: 'query',
+        isDownload: true,
+        headers: { accept: 'application/json' },
+        call_params: ['q=*:*&rows=25000'],
+        ...overrides
+      })
+
+      it('routes a large JSON download distributed', function () {
+        assert.isTrue(shouldUseDistributedQuery(dl(), baseConfig).useDistributed)
+      })
+
+      it('routes a large FASTA download distributed', function () {
+        assert.isTrue(shouldUseDistributedQuery(dl({ headers: { accept: 'application/protein+fasta' } }), baseConfig).useDistributed)
+      })
+
+      it('routes a download with no Accept header (checkIfStreaming streams it)', function () {
+        assert.isTrue(shouldUseDistributedQuery(dl({ headers: {} }), baseConfig).useDistributed)
+      })
+
+      it('treats a non-streamable download (excel) as a query', function () {
+        const req = dl({ headers: { accept: 'application/vnd.openxmlformats' } })
+        assert.isFalse(shouldUseDistributedQuery(req, baseConfig).useDistributed)
+      })
+
+      it('does not apply the paging guards to a download', function () {
+        assert.isTrue(shouldUseDistributedQuery(dl({ call_params: ['q=*:*&rows=25000&start=10'] }), baseConfig).useDistributed)
+        assert.isTrue(shouldUseDistributedQuery(dl(), { ...baseConfig, prewarmShards: false }).useDistributed)
+      })
+
+      it('still refuses the same request without the download flag', function () {
+        assert.isFalse(shouldUseDistributedQuery(dl({ isDownload: false }), baseConfig).useDistributed)
+      })
+
+      it('still respects the threshold for a download', function () {
+        assert.isFalse(shouldUseDistributedQuery(dl({ call_params: ['q=*:*&rows=500'] }), baseConfig).useDistributed)
+      })
+    })
+
     describe('a paged query takes the standard path', function () {
       // The distributed path always streams from row 0 and emits no next cursor mark,
       // so an offset pager got page 1 again (HTTP 200) and a cursor walk stopped.
@@ -662,6 +706,20 @@ describe('DistributedQuery Middleware', function () {
       await run(req, res)
       assert.isNotOk(req.skipAPIMethodHandler)
       assert.isUndefined(res.headers['content-range'])
+    })
+
+    it('claims a download without Content-Range or a count check', async function () {
+      // A download is still 'query' here; it must stream, not be held to the
+      // paged-response rules (no header, no fallback when the total is unknown).
+      metadata = { totalFound: null, prewarmErrors: 0 }
+      const req = { ...mkReq('query'), isDownload: true }
+      req.headers = { 'x-distributed-query': 'true', accept: 'text/csv' }
+      const res = mkRes()
+      await run(req, res)
+      assert.isTrue(req.skipAPIMethodHandler, 'must claim the download')
+      assert.equal(req.call_method, 'stream')
+      assert.isUndefined(res.headers['content-range'])
+      assert.isFalse(cancelled)
     })
 
     it('does not set Content-Range on a stream request', async function () {
