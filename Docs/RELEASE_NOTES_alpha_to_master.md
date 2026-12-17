@@ -407,6 +407,11 @@ Cron at 01:30; the cache TTL is 26 h so a late run cannot race its own expiry.
       before or with this release.
 - [ ] Optional: BV-BRC-Web #1676 makes `bvbrc_js_client` tolerate a missing `Content-Range`.
       The API now always sends it on queries, so this is defensive rather than required.
+- [ ] **Website RQL encoding: deploy with this release, or after it, never before.** The
+      website `alpha` uses the strict value encoder (`rqlValue`, BV-BRC-Web #1653/#1658). On the
+      unfixed production API, values containing parentheses get a 400 or zero rows. The current
+      production website is safe against the fixed API, but a bare `'` in its GET queries now
+      gets a 400 instead of every row. See `Docs/RQL_VALUES.md` status.
 - [ ] Keep `rql.strictRangeOperators` **off** until the production website uses `between()`
       for inclusive bounds.
 - [ ] Enable `queryAdmission` only once the website handles `429` + `Retry-After`.
