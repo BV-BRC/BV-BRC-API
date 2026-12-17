@@ -12,14 +12,20 @@ const agent = new http.Agent({
 
 const redis = require('redis')
 const redisOptions = Config.get('redis')
-const redisClient = redis.createClient(redisOptions)
+// Created on first use, not at load: an open client keeps a process (and mocha, which runs
+// without --exit) alive, and loading this module for its tests must not need Redis.
+let redisInstance = null
+function redisClient () {
+  if (!redisInstance) redisInstance = redis.createClient(redisOptions)
+  return redisInstance
+}
 const RedisTTL = 60 * 60 * 24 // sec
 
 function fetchFamilyDescriptionBatch (familyIdList) {
   return new Promise((resolve, reject) => {
     const familyRefHash = {}
 
-    redisClient.mget(familyIdList, async (err, replies) => {
+    redisClient().mget(familyIdList, async (err, replies) => {
       if (err) {
         reject(new Error(`Unable to read family description from redis: ${err}`))
         return
@@ -29,7 +35,7 @@ function fetchFamilyDescriptionBatch (familyIdList) {
         if (reply == null) {
           missingIds.push(familyIdList[i])
         } else {
-          redisClient.expire(familyIdList[i], RedisTTL)
+          redisClient().expire(familyIdList[i], RedisTTL)
           familyRefHash[familyIdList[i]] = reply
         }
       })
@@ -50,7 +56,7 @@ function fetchFamilyDescriptionBatch (familyIdList) {
           try {
             const parsed = JSON.parse(body)
             parsed.forEach(family => {
-              redisClient.set(family.family_id, family.family_product, 'EX', RedisTTL)
+              redisClient().set(family.family_id, family.family_product, 'EX', RedisTTL)
               familyRefHash[family.family_id] = family.family_product
             })
           } catch (perr) {
@@ -93,46 +99,118 @@ async function fetchFamilyDescriptions (familyIdList) {
   }
 }
 
-async function fetchFamilyDataByGenomeId (genomeId, options) {
-  return new Promise((resolve, reject) => {
-    const key = 'pfs_' + genomeId
+/*
+ * Per-genome family rows, cached in Redis — WITHOUT serving one caller's private rows to another.
+ *
+ * The cache used to be keyed on 'pfs_' + genomeId alone while the fetch that filled it ran
+ * with the caller's token. An owner viewing a private genome therefore published its rows to
+ * every later caller, anonymous included, for 24 h (sliding); and an anonymous request could
+ * cache an empty answer that the owner then received for their own genome.
+ *
+ * Now:
+ *   1. The SHARED key 'pfs_a_<genomeId>' is only ever written by an ANONYMOUS fetch, so it holds
+ *      exactly what anyone may see (hiddenPublicTaxa and publicOwners apply to that fetch as
+ *      to any anonymous query). A non-empty shared entry is served to every caller: all
+ *      features of a genome carry that genome's permissions, so a logged-in user sees the same
+ *      rows. Public genomes — nearly all — share one entry across all users.
+ *   2. An empty shared answer means private, hidden or nonexistent. A caller with a token then
+ *      fetches with it, cached under 'pfs_u_<sha256(token)>_<genomeId>': readable only by a
+ *      holder of the same token (which the inner request validates). Hashing avoids trusting
+ *      the unvalidated user name inside the token and keeps the token out of Redis.
+ *
+ * Do NOT let a token-carrying fetch write the shared key, even when its rows look public:
+ * a user with access to a hidden-taxon genome would publish it.
+ *
+ * Exported as a factory (makeFamilyDataFetcher) so the policy is testable offline.
+ */
+const crypto = require('crypto')
 
-    redisClient.get(key, async (err, familyData) => {
-      if (err) {
-        reject(new Error(`Unable to read family data from redis: ${err}`))
-        return
-      }
-      if (familyData == null) {
-        debug(`no cached data for ${key}`)
-	  debug(`doing get for features`);
-        httpGet({
-          port: Config.get('http_port'),
-          agent: agent,
-          headers: {
-            'Accept': 'application/json',
-            'Content-Type': 'application/solrquery+x-www-form-urlencoded',
-            'Authorization': options.token || ''
-          },
-          path: `/genome_feature/?q=genome_id:${genomeId}+AND+annotation:PATRIC+AND+feature_type:CDS&rows=25000&fl=pgfam_id,plfam_id,figfam_id,aa_length`
-        }).then((res) => {
-          const body = JSON.parse(res)
-          if (typeof body === 'object') {
-            redisClient.set(key, JSON.stringify(body), 'EX', RedisTTL)
-            resolve(body)
-          } else {
-            reject(new Error(`Unable to retrieve genome object: ${genomeId}`))
-          }
-        }, (error) => {
-          reject(error)
-        })
-      } else {
-        // hit cache
-        redisClient.expire(key, RedisTTL)
-        resolve(JSON.parse(familyData))
-      }
-    })
+const GENOME_ID_RE = /^\d+\.\d+$/
+
+// 'pfs_a_', not the old 'pfs_': entries under the old key may hold private rows written by a
+// token-carrying fetch, and the sliding TTL keeps a popular one alive indefinitely. A new
+// prefix means nothing reads them again, so they expire within RedisTTL of the deploy.
+function sharedKey (genomeId) {
+  return 'pfs_a_' + genomeId
+}
+
+function tokenKey (token, genomeId) {
+  const h = crypto.createHash('sha256').update(String(token)).digest('hex')
+  return `pfs_u_${h}_${genomeId}`
+}
+
+/**
+ * @param {Object} deps
+ * @param {Function} deps.cacheGet - async (key) => string|null
+ * @param {Function} deps.cacheSet - async (key, value, ttlSec) => void
+ * @param {Function} deps.cacheTouch - async (key, ttlSec) => void
+ * @param {Function} deps.fetchRows - async (genomeId, token|null) => Array
+ * @param {number} deps.ttl - seconds
+ * @returns {Function} async (genomeId, options) => Array
+ */
+function makeFamilyDataFetcher ({ cacheGet, cacheSet, cacheTouch, fetchRows, ttl }) {
+  async function cached (key, load) {
+    const hit = await cacheGet(key)
+    if (hit != null) {
+      cacheTouch(key, ttl).catch(() => {})
+      return JSON.parse(hit)
+    }
+    const rows = await load()
+    await cacheSet(key, JSON.stringify(rows), ttl)
+    return rows
+  }
+
+  return async function fetchFamilyDataByGenomeId (genomeId, options = {}) {
+    genomeId = String(genomeId)
+    // Also keeps client input out of the Solr q= below.
+    if (!GENOME_ID_RE.test(genomeId)) {
+      throw new Error(`Invalid genome id: ${genomeId.slice(0, 40)}`)
+    }
+
+    const publicRows = await cached(sharedKey(genomeId), () => fetchRows(genomeId, null))
+    if (publicRows.length > 0 || !options.token) return publicRows
+
+    return cached(tokenKey(options.token, genomeId), () => fetchRows(genomeId, options.token))
+  }
+}
+
+function redisCall (method, ...args) {
+  return new Promise((resolve, reject) => {
+    redisClient()[method](...args, (err, reply) => err ? reject(new Error(`redis ${method}: ${err}`)) : resolve(reply))
   })
 }
+
+async function fetchRowsViaApi (genomeId, token) {
+  debug(`fetching family rows for ${genomeId} (${token ? 'with' : 'without'} token)`)
+  const res = await httpGet({
+    port: Config.get('http_port'),
+    agent: agent,
+    headers: {
+      'Accept': 'application/json',
+      'Content-Type': 'application/solrquery+x-www-form-urlencoded',
+      'Authorization': token || ''
+    },
+    path: `/genome_feature/?q=genome_id:${genomeId}+AND+annotation:PATRIC+AND+feature_type:CDS&rows=25000&fl=pgfam_id,plfam_id,figfam_id,aa_length`
+  })
+  let body
+  try {
+    body = JSON.parse(res)
+  } catch (err) {
+    throw new Error(`Unable to retrieve family data for genome ${genomeId}`)
+  }
+  if (!Array.isArray(body)) {
+    throw new Error(`Unable to retrieve family data for genome ${genomeId}`)
+  }
+  return body
+}
+
+const fetchFamilyDataByGenomeId = makeFamilyDataFetcher({
+  cacheGet: (key) => redisCall('get', key),
+  cacheSet: (key, value, ttl) => redisCall('set', key, value, 'EX', ttl),
+  cacheTouch: (key, ttl) => redisCall('expire', key, ttl),
+  fetchRows: fetchRowsViaApi,
+  ttl: RedisTTL
+})
 
 async function fetchFamilyData (familyType, genomeIdList, options) {
   const familyIdField = familyType + '_id'
@@ -234,6 +312,9 @@ async function processProteinFamily (pfState, options) {
 }
 
 module.exports = {
+  // exported for tests
+  _makeFamilyDataFetcher: makeFamilyDataFetcher,
+  _tokenKey: tokenKey,
   requireAuthentication: false,
   validate: function (params) {
     const pfState = params[0]
