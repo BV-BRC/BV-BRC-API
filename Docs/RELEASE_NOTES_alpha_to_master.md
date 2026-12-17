@@ -360,7 +360,8 @@ by default and changes behaviour immediately (over-broad joins get a 400).
 | `joinResolution.enabled` | `true` | reject/rewrite over-broad cross-collection joins |
 | `joinResolution.batchedDownloads` | `false` | let a refused join stream in bounded slices (broad-taxon downloads) |
 | `joinResolution.slicedSummary` | `false` | compute `summary_by_taxon` by slicing |
-| `joinResolution.taxonomicRewrite` | `false` | taxon-subtree rewrite with deprecated-genome exclusion |
+| `joinResolution.taxonomicRewrite` | `false` | taxon-subtree rewrite: subtree minus deprecated ids, or the live id list when that is smaller |
+| `joinResolution.inclusionMaxIds` | `400000` | cap on that live id list; Influenza A needs ~372k, Orthomyxoviridae ~440k |
 | `queryAdmission.enabled` | `false` | bounded concurrency + queue; `429` on overflow |
 | `queryAdmission.*MaxConcurrent / *MaxQueue / *MaxWaitMs` | heavy 3/6/10 s, interactive 20/20/1 s | pool sizes, **per worker** |
 | `queryAdmission.slowWaitLogMs` | `250` | log a line for requests that queued at least this long |
