@@ -121,6 +121,14 @@ node -e "require('dojo-declare/declare'); require('./lib/solrjs'); console.log('
 Then **`pm2 reload`**. `pm2 delete` is *not* required to pick up new code — it is only for
 fixing colliding log paths. An earlier note here said otherwise.
 
+**CI exists since 2026-12-17** (`.github/workflows/ci.yml`). On every PR and push to
+`alpha`/`master` it runs, on Node 22 and 24:
+- `npm run test-offline`: the util, join and distributed suites plus the CORS security suite;
+- a load of the app module graph;
+- `.github/scripts/check-workflows.js`, which runs `bash -n` on every workflow `run:` script
+  and **rejects `${{ }}` inside one**. Pass values through `env:`; see
+  `PLAN_RELEASE_VERSIONING.md`.
+
 **Offline-suite baseline on `upstream/alpha` is 911 passing / 0 failing** (measured
 2026-12-14 at `a1f892cb`, `npx mocha tests/test-util/ tests/test-join/
 tests/test-distributed/`). Any failure is now a regression. The long-standing
