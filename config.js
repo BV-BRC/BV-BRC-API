@@ -295,7 +295,12 @@ const defaults = {
     // Caps on the two lookups. Exceeding either abandons the rewrite and leaves the join
     // intact -- emitting the subtree WITHOUT its exclusion would silently over-count.
     exclusionMaxIds: 400000,
-    subtreeMaxTaxa: 250000
+    subtreeMaxTaxa: 250000,
+    // Cap on the LIVE genome id list the taxon rewrite sends instead of subtree-minus-
+    // deprecated, when the live set is the smaller one (most influenza since 2026-12:
+    // Influenza A 371,637 live vs 1,982,744 deprecated, ~4.8 MB). 500000 also covers
+    // Orthomyxoviridae (~440k). See lib/joinResolver.js resolveTaxonomicJoin.
+    inclusionMaxIds: 400000
   },
 
   shards: {
