@@ -63,7 +63,7 @@
     "mocha": "^7.2.0",
     "pm2": "^4.4.0",
     "pm2-logrotate": "^2.7.0",
-    "postcss": "^8.3.10",
+    "postcss": "^8.5.35",
     "tailwindcss": "^2.2.17"
   }
 }
