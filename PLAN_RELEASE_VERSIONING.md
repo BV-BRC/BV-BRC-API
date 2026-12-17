@@ -88,9 +88,10 @@ Differences from the website, both deliberate:
 - **No `beta` lane.** The API deploys only `alpha` and production. If a third lane appears,
   add it to the cherry-pick matrix.
 
-Repository settings an admin must change (not code):
-- Settings → Actions → General → Workflow permissions: **read and write**, and **allow GitHub
-  Actions to create and approve pull requests**. Without these, the release workflow cannot
+Repository settings (checked 2026-12-17, **already in place**):
+- Settings → Actions → General → Workflow permissions: **read and write**
+  (`default_workflow_permissions: write`), and **allow GitHub Actions to create and approve
+  pull requests** (`can_approve_pull_request_reviews: true`). The release workflow needs both to
   open its PR.
 - If `alpha`/`master` are protected, allow the release and hotfix PRs through the normal
   review path. The tag workflows push only tags, not branches.
@@ -190,8 +191,8 @@ sanitization of a hostile tag name; `/version` shape and route ordering. The sec
    `1.9.2`.
 2. **PR A, `ci.yml`** plus the workflow lint. Useful on its own, and it gates everything
    after it.
-3. **PR B, the release and tag workflows.** An admin enables Actions write permission and PR
-   creation.
+3. **PR B, the release and tag workflows.** The repository's Actions settings already allow
+   this.
 4. **PR C, `lib/version.js` + `GET /version`** + tests + CLAUDE.md note.
 5. **Cut `v2.0.0` on alpha** with the Release workflow (major; `package.json` 1.9.3 → 2.0.0)
    and merge its PR. The tag and its GitHub Release page land on alpha. Replace the generated
