@@ -22,6 +22,7 @@ function loadFresh (env = {}) {
     else process.env[k] = env[k]
   }
   delete require.cache[uaPath]
+  delete require.cache[require.resolve('../../lib/version')]
   try {
     return require('../../lib/userAgent')
   } finally {

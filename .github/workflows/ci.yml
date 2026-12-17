@@ -1,0 +1,49 @@
+# CI for every pull request and push to alpha/master. The API had none until this.
+#
+# Runs only what needs no live services: the offline suite (util, join, distributed)
+# and the CORS security suite. The api/permissions/media/download suites need a running
+# API, Solr and Redis and are run by hand (see CLAUDE.md). Node 22 is production;
+# 24 is tested alongside so an upgrade is known-green before it happens.
+
+name: CI
+
+on:
+  push:
+    branches: [ alpha, master ]
+  pull_request:
+    branches: [ alpha, master ]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Node ${{ matrix.node-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [ 22.x, 24.x ]
+    steps:
+      - uses: actions/checkout@v7
+
+      # Before npm ci, so it still reports if the install breaks. No dependencies.
+      - name: Workflow run scripts (bash -n; no expressions inside run)
+        run: node .github/scripts/check-workflows.js
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+
+      # bv-brc-auth is a git dependency; the runner fetches it over HTTPS.
+      - name: Install dependencies
+        run: npm ci
+
+      # Catches require()/ESM breakage from a dependency bump: Node 22 cannot require()
+      # an ESM-only module. app.js starts a listener, so exit explicitly once loaded.
+      - name: Server module graph loads
+        run: node -e "require('./app.js'); console.log('server module graph loaded OK'); process.exit(0)"
+
+      - name: Offline test suite
+        run: npm run test-offline

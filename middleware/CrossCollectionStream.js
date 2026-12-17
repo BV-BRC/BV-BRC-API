@@ -149,6 +149,7 @@ function crossCollectionStreamMiddleware (req, res, next) {
       sourceQ: spec.sourceQ,
       sourceFq: spec.sourceFq,
       sourcePermissionFq: spec.permissionFq,
+      targetFq: spec.targetFq,
       targetFl: targetFieldList(req),
       batchSize: spec.batchSize,
       ctx: spec.ctx

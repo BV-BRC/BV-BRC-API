@@ -1,4 +1,5 @@
 const { streamWithBackpressure } = require('../util/streamWithBackpressure')
+const { downloadFilename } = require('../lib/downloadFilename')
 
 function serializeRow (doc) {
   const row = []
@@ -52,7 +53,7 @@ module.exports = {
   contentTypeAliases: ['text/gff3', 'text/x-gff3'],
   serialize: function (req, res, next) {
     if (req.isDownload) {
-      res.attachment(`BVBRC_${req.call_collection}.gff`)
+      res.attachment(downloadFilename(req, '.gff'))
     }
 
     if (req.call_method === 'stream') {

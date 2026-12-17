@@ -15,6 +15,7 @@
  * before this middleware runs, so all security controls are preserved.
  */
 
+const { willStream } = require('./stream')
 const debug = require('debug')('p3api-server:middleware/DistributedQuery')
 const Config = require('../config')
 const { getConfig } = require('../lib/distributed/DistributedQueryConfig')
@@ -172,6 +173,56 @@ function shouldUseDistributedQuery (req, config) {
     return { useDistributed: false, reason: 'facet/group query requires standard query path' }
   }
 
+  // An UNRESOLVED cross-collection join must not be fanned out to the shards.
+  //
+  // stripManagedParams keeps every fq, so a surviving {!join method=crossCollection}
+  // reaches each shard intact and every one of them builds the join DocSet independently
+  // -- the broad-taxon cold build that OOMed data nodes (crash-analysis-2026-06-25.md)
+  // and that Cloudflare cuts at 125s. JoinResolution normally removes the clause, either
+  // by rewriting it to {!terms} or by attaching a stream; this is the backstop for when
+  // it does not, which today means the fail-open path (a Solr blip during the genome
+  // lookup leaves the join intact and calls next()).
+  //
+  // Belt and braces with the res.results guard in the middleware: that one stops the
+  // known route in, this one stops the clause regardless of how it got here. The
+  // standard path handles these correctly -- measured 200/3.05 MB in 5.7s where the
+  // distributed path returned 524 after 125s.
+  if (/crossCollection/.test(contentQuery)) {
+    return { useDistributed: false, reason: 'unresolved crossCollection join requires standard query path' }
+  }
+
+  // A paged QUERY cannot be served by the distributed path. It always streams from row
+  // 0: stripManagedParams drops `start` and `cursorMark`, and no next cursor mark is
+  // produced. Measured on alpha 2026-12-16, genome_feature, taxon 83332, 41,779 rows:
+  //
+  //   limit(10000,10000)      standard: items 10000-20000/41779, page-2 rows
+  //                           distributed: no Content-Range, page-1 rows AGAIN
+  //   cursor(*)&limit(10000)  standard: Content-Range + X-Cursor-Mark
+  //                           distributed: neither -- the cursor walk cannot continue
+  //
+  // An offset pager therefore silently received page 1 over and over, with HTTP 200.
+  // Scoped to call_method 'query': a stream never honours start/cursorMark on either
+  // path, so moving one would change nothing but the transport. Checked before the
+  // overrides because no override makes the distributed path page correctly.
+  // A download arrives here as 'query' and only becomes 'stream' in checkIfStreaming,
+  // which runs AFTER this middleware -- so classify it the way that will.
+  const pagedQuery = req.call_method === 'query' && !willStream(req)
+
+  if (pagedQuery) {
+    if ((req.cursorMark !== undefined && req.cursorMark !== null) || /(?:^|[&?])cursorMark=/.test(contentQuery)) {
+      return { useDistributed: false, reason: 'cursor pagination requires standard query path' }
+    }
+    const startMatch = contentQuery.match(/(?:^|[&?])start=(\d+)/)
+    if (startMatch && parseInt(startMatch[1], 10) > 0) {
+      return { useDistributed: false, reason: `offset start=${startMatch[1]} requires standard query path` }
+    }
+    // A query response must carry Content-Range, and on this path the total comes only
+    // from the shard prewarm. Without it there is nothing honest to put in the header.
+    if (config.prewarmShards === false) {
+      return { useDistributed: false, reason: 'query needs a total count; prewarmShards is disabled' }
+    }
+  }
+
   // Check for explicit header override
   const headerOverride = req.headers['x-distributed-query']
   if (headerOverride !== undefined) {
@@ -196,6 +247,28 @@ function shouldUseDistributedQuery (req, config) {
       useDistributed: useIt,
       reason: useIt ? 'query param override (enabled)' : 'query param override (disabled)'
     }
+  }
+
+  // A QUERY is never routed here automatically -- only streams (downloads) are. The
+  // explicit header / distributed= overrides above still work, for testing.
+  //
+  // Paged queries already take the standard path (start>0, cursor). Routing the FIRST
+  // page here therefore split one pagination across two transports whose row orders
+  // differ: Solr's on the standard path, shard interleave or the API's merge comparator
+  // here. Measured on alpha 2026-12-16, genome_feature taxon 83332, unsorted
+  // limit(10000): page 1 shared 2,578 of 10,000 rows between the two paths, so a
+  // start+limit walk would skip and duplicate rows. A sort on a non-unique field has the
+  // same problem through its ties.
+  //
+  // And it bought nothing for a single response: sorted limit(25000) took 1.7-2.0 s here
+  // against 0.6-1.1 s standard. The parallel fan-out pays off when streaming a large
+  // download, not for one page that is buffered either way.
+  //
+  // `pagedQuery`, not call_method: #316 tested call_method and so also refused every
+  // download, which is still 'query' at this point -- switching the distributed path off
+  // for exactly the traffic it exists for.
+  if (pagedQuery) {
+    return { useDistributed: false, reason: 'query uses the standard path; distributed is for streams' }
   }
 
   const collection = req.call_collection
@@ -296,6 +369,37 @@ module.exports = async function distributedQueryMiddleware (req, res, next) {
     return next()
   }
 
+  // SOMETHING UPSTREAM ALREADY RESOLVED THIS REQUEST INTO A STREAM. Leave it alone.
+  //
+  // `res.results = wrapForMediaHandler(...)` below overwrites res.results
+  // unconditionally, and that silently discarded the stream JoinResolution attaches for
+  // an over-broad join. JoinResolution handles those by attaching a BatchedJoinStream
+  // rather than by rewriting the query, so req.call_params[0] still carries the raw
+  // {!join method=crossCollection} clause -- and stripManagedParams keeps every fq, so
+  // the untouched join was sent to each shard. That is the 258s cold build; Cloudflare
+  // cut it at 125s with zero bytes.
+  //
+  // Measured on alpha 2026-10-29, identical protein-FASTA download of taxon 10239:
+  //
+  //                        distributed            standard
+  //     limit(9000)        524 @ 125s             200, 2.76 MB @ 6.3s
+  //     limit(10000)       524 @ 125s             200, 3.05 MB @ 5.7s
+  //
+  // The transport decided the outcome, not the row count -- the apparent cliff at 10,000
+  // was only minLimitThreshold choosing the path. Controls: the same limit(10000) with NO
+  // join returns byte-identical results on both paths (4,214,626 B), and a small-taxon
+  // join -- which JoinResolution *rewrites* into {!terms} instead of attaching a stream --
+  // succeeds distributed. The failure needs all three: a join, broad enough to be refused,
+  // on a request routed distributed.
+  //
+  // Checked before shouldUseDistributedQuery so an explicit `distributed=true` override
+  // cannot resurrect the bug: a caller asking for the distributed path does not override
+  // the fact that this request is already answered.
+  if (req.skipAPIMethodHandler || (res.results && res.results.stream)) {
+    debug('Request already has a stream attached upstream; leaving it untouched')
+    return next()
+  }
+
   const config = getConfig()
   const decision = shouldUseDistributedQuery(req, config)
 
@@ -338,6 +442,29 @@ module.exports = async function distributedQueryMiddleware (req, res, next) {
     const setupTime = Date.now() - startTime
     debug(`Distributed query setup completed in ${setupTime}ms, streamType=${queryResult.metadata.streamType}`)
 
+    // A QUERY response must carry Content-Range. content-range.js skips any request whose
+    // call_method is not 'query', and this path switches it to 'stream' below, so the
+    // header used to be omitted -- and clients that read it unconditionally
+    // (bvbrc_js_client's `headers.get('content-range').split`) threw on a successful
+    // response. Set it here from the prewarm total. If the total is missing or partial
+    // (a shard failed its prewarm), fall back to the standard path rather than send a
+    // wrong count.
+    const originalCallMethod = req.call_method
+    const pagedQuery = originalCallMethod === 'query' && !willStream(req)
+    let contentRange = null
+    if (pagedQuery) {
+      const total = queryResult.metadata.totalFound
+      if (typeof total !== 'number' || queryResult.metadata.prewarmErrors > 0) {
+        console.error(`Distributed query has no reliable total (totalFound=${total}, prewarmErrors=${queryResult.metadata.prewarmErrors}); using standard query path`)
+        if (queryResult.stream && typeof queryResult.stream.on === 'function') {
+          queryResult.stream.on('error', () => {}) // cancel() destroys the stream
+        }
+        if (queryResult.cancel) queryResult.cancel()
+        return next()
+      }
+      contentRange = `items 0-${Math.min(limit, total)}/${total}`
+    }
+
     // Set response headers if configured
     if (config.exposeMetadataHeaders) {
       res.set('X-Distributed-Query', 'true')
@@ -355,8 +482,8 @@ module.exports = async function distributedQueryMiddleware (req, res, next) {
 
     // For large result sets, always use streaming mode
     // This ensures efficient memory usage regardless of original call method
-    const originalCallMethod = req.call_method
     if (originalCallMethod === 'query') {
+      if (contentRange) res.set('Content-Range', contentRange)
       req.call_method = 'stream'
       debug('Switched call_method from query to stream for distributed query')
     }

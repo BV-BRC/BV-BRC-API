@@ -1,4 +1,6 @@
 const { streamWithBackpressure } = require('../util/streamWithBackpressure')
+const { downloadFilename } = require('../lib/downloadFilename')
+const { prepareColumns, columnsFor } = require('../lib/tabularColumns')
 
 function encapsulateStringArray (listOfVals) {
   return `"${listOfVals.map((val) => (val && typeof val === 'string') ? val.replace(/"/g, "'") : val).join(';')}"`
@@ -21,23 +23,25 @@ function formatField (data, field) {
 module.exports = {
   contentType: 'text/tsv',
   serialize: function (req, res, next) {
-    let fields = req.fieldSelection
+    let fields
     const header = req.fieldHeader
 
     if (req.isDownload) {
-      res.attachment(`BVBRC_${req.call_collection}.txt`)
+      res.attachment(downloadFilename(req, '.txt'))
     }
 
+    // Without select(), the columns come from the schema (lib/tabularColumns.js), not the
+    // first row, so a field the first row lacks is not dropped from every row.
+    const ready = prepareColumns(req)
+
     if (req.call_method === 'stream') {
-      Promise.all([res.results]).then(async (vals) => {
+      Promise.all([res.results, ready]).then(async (vals) => {
         const results = vals[0]
-        let localFields = fields
+        let localFields
 
         await streamWithBackpressure(results.stream, res, {
           onHeader: (firstDoc) => {
-            if (!localFields) {
-              localFields = Object.keys(firstDoc)
-            }
+            localFields = columnsFor(req, firstDoc)
             if (header) {
               return header.join('\t') + '\n'
             } else {
@@ -54,19 +58,19 @@ module.exports = {
       })
     } else if (req.call_method === 'query') {
       if (res.results && res.results.response && res.results.response.docs) {
-        if (!fields) {
-          fields = Object.keys(res.results.response.docs[0])
-        }
-        if (header) {
-          res.write(header.join('\t') + '\n')
-        } else {
-          res.write(fields.join('\t') + '\n')
-        }
-        res.results.response.docs.forEach((data) => {
-          const row = fields.map((field) => formatField(data, field))
-          res.write(row.join('\t') + '\n')
-        })
-        res.end()
+        ready.then(() => {
+          fields = columnsFor(req, res.results.response.docs[0])
+          if (header) {
+            res.write(header.join('\t') + '\n')
+          } else {
+            res.write(fields.join('\t') + '\n')
+          }
+          res.results.response.docs.forEach((data) => {
+            const row = fields.map((field) => formatField(data, field))
+            res.write(row.join('\t') + '\n')
+          })
+          res.end()
+        }).catch(next)
       }
     } else {
       next(new Error('Unable to serialize request to tsv'))

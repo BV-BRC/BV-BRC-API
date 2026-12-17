@@ -18,7 +18,7 @@
 
 const fs = require('fs')
 const opts = require('commander')
-const rp = require('request-promise')
+const axios = require('axios')
 const util = require('util')
 
 const readFile = util.promisify(fs.readFile)
@@ -162,22 +162,21 @@ function submit (core, filePath) {
       if (readUsers) o.user_read = readUsers
     })
 
-    return rp.post({
-      url: url,
-      json: objs
-    }).then(body => {
+    return axios.post(url, objs, {
+      headers: { 'content-type': 'application/json' }
+    }).then(res => {
       console.log(`  ok: ${objs.length} docs -> ${core}`)
-      return body
+      return res.data
     }).catch(e => {
       // Solr answers an unknown collection with a 404 whose body is an HTML
       // "Searching for Solr? You must type the correct path." page. Name that
       // case explicitly; it is by far the most common reason a load silently
-      // does nothing.
-      if (e.statusCode === 404) {
+      // does nothing. Axios carries the status on err.response.status.
+      if (e.response && e.response.status === 404) {
         console.error(`  MISSING COLLECTION '${core}' at ${opts.endpoint} — skipping`)
         return MISSING_COLLECTION
       }
-      console.error(`  FAILED ${core}: ${e.message.split('\n')[0]}`)
+      console.error(`  FAILED ${core}: ${String(e.message).split('\n')[0]}`)
       return SUBMIT_FAILED
     })
   }).catch(e => {

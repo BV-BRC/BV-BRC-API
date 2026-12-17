@@ -29,6 +29,7 @@
  */
 
 const debug = require('debug')('p3api-server:media:genbank')
+const { downloadFilename } = require('../lib/downloadFilename')
 // Dedicated timing namespace so it can be toggled independently of the verbose
 // per-contig debug output: DEBUG=p3api-server:media:genbank:timing
 const timing = require('debug')('p3api-server:media:genbank:timing')
@@ -834,7 +835,7 @@ module.exports = {
     debug('Genbank serializer called')
 
     if (req.isDownload) {
-      res.attachment(`BVBRC_${req.call_collection}.gbk`)
+      res.attachment(downloadFilename(req, '.gbk'))
     }
 
     // Disable nginx proxy buffering so res.write() backpressure reflects the

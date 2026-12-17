@@ -312,7 +312,7 @@ function augmentQuery(entry) {
     ? 'fq=date_inserted:[* TO ' + cutoff + ']'
     // RQL treats ':' as a type-converter separator, so encode the colons in the
     // datetime value (verified: %3A round-trips to the intended Solr range).
-    : 'lt(date_inserted,' + cutoff.replace(/:/g, '%3A') + ')';
+    : 'between(date_inserted,*,' + cutoff.replace(/:/g, '%3A') + ')'; // inclusive, like the Solr branch
 
   return { query: q ? q + '&' + clause : clause, cutoff: cutoff };
 }

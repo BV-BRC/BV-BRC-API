@@ -4,6 +4,35 @@ const SOLR_URL = Config.get('solr').url
 const debug = require('debug')('p3api-server:middleware/APIMethodHandler')
 const http = require('http')
 const Web = require('../web');
+const { isDocVisible } = require('../lib/permissionFilter')
+const { solrErrorMessage } = require('../lib/solrErrorMessage')
+const { sanitizeUrl } = require('../lib/distributed/utils')
+const { ensureSortHasUniqueKey } = require('../lib/sortUniqueKey')
+// Streaming download page sizing (see _nextPageRows in lib/solrjs). The first page uses the
+// collection's starting row count; later pages are sized by bytes. genome_sequence rows are
+// whole contigs (up to ~10 MB for a complete chromosome), so it starts tiny and grows only
+// when the rows turn out to be small. Override in p3api.conf:
+//   "solr": { "streamChunkSize": 25000, "streamChunkSizes": { "genome_sequence": 10 },
+//             "streamTargetPageBytes": 33554432, "streamMaxChunkSize": 25000 }
+const DEFAULT_STREAM_CHUNK_SIZES = { genome_sequence: 10, feature_sequence: 5000 }
+function streamSizing (collection) {
+  const cfg = Config.get('solr') || {}
+  const perCollection = { ...DEFAULT_STREAM_CHUNK_SIZES, ...(cfg.streamChunkSizes || {}) }
+  const out = {}
+  const first = Number(perCollection[collection]) || Number(cfg.streamChunkSize)
+  if (first > 0) out.streamChunkSize = first
+  if (Number(cfg.streamMaxChunkSize) > 0) out.streamMaxChunkSize = Number(cfg.streamMaxChunkSize)
+  if (Number(cfg.streamTargetPageBytes) > 0) out.streamTargetPageBytes = Number(cfg.streamTargetPageBytes)
+  return out
+}
+
+// The error log below used to print the Solr URL verbatim (credentials included) and the
+// whole query, which carries the ~1 MB hiddenPublicTaxa filter on taxon_id collections.
+const LOGGED_QUERY_MAX = 2000
+function loggableQuery (q) {
+  const s = String(q)
+  return s.length > LOGGED_QUERY_MAX ? `${s.slice(0, LOGGED_QUERY_MAX)}... [${s.length} chars]` : s
+}
 
 var solrAgent = Web.getSolrAgent();
 
@@ -56,8 +85,11 @@ function streamQuery (req, res, next) {
     return next()
   }
 
-  const query = req.call_params[0]
+  // Streaming pages with cursorMark, which needs the uniqueKey in the sort. Without it Solr
+  // rejects the first page and the client got HTTP 200 with an empty body.
+  const query = ensureSortHasUniqueKey(req.call_params[0], req.call_collection) || req.call_params[0]
   const solrClient = makeSolrClient(req.call_collection, req.user)
+  Object.assign(solrClient, streamSizing(req.call_collection))
 
   debug('streamSOLR() query: ', query)
 
@@ -123,8 +155,11 @@ function querySOLR (req, res, next) {
       } else if (results.grouped) {
         res.results = results
       } else if (results.error) {
+        // Full detail to the log; a short JSON message to the client. This used to send the
+        // whole Solr error object as text/html: Java classes, internal shard URLs, and for
+        // some parse errors a kilobytes-long grammar dump. See lib/solrErrorMessage.js.
         console.error(`[${(new Date()).toISOString()}] ${req.url}`, req.headers, results)
-        res.status(400).send('A Database Error Occured:\n\t' + JSON.stringify(results.error, null, 4))
+        res.status(400).json({ status: 400, message: `Query rejected by the search backend: ${solrErrorMessage(results.error)}` })
         return
       } else {
         res.results = []
@@ -132,7 +167,7 @@ function querySOLR (req, res, next) {
 
       next()
     }, (err) => {
-      console.error(`Error Querying SOLR: ${err} user=${req.user} url=${url} qry=${query}`)
+      console.error(`Error Querying SOLR: ${err} user=${req.user} url=${sanitizeUrl(url)} qry=${loggableQuery(query)}`)
       next(err)
     })
 }
@@ -145,7 +180,7 @@ function getSOLR (req, res, next) {
       if (sresults && sresults.doc) {
         const results = sresults.doc
 
-        if (results.public || (req.publicFree.indexOf(req.call_collection) >= 0) || (results.owner === (req.user)) || (results.user_read && results.user_read.indexOf(req.user) >= 0)) {
+        if (isDocVisible(results, { collection: req.call_collection, user: req.user, publicFree: req.publicFree })) {
           res.results = sresults
           next()
         } else {
@@ -160,11 +195,8 @@ function getSOLR (req, res, next) {
       } else if (sresults && sresults.response && sresults.response.docs) {
         // handle for multiple ids in get request
         // Check permissions on EVERY document, not just the first
-        const isPublicFree = req.publicFree.indexOf(req.call_collection) >= 0
-
-        const authorizedDocs = sresults.response.docs.filter((doc) => {
-          return doc.public || isPublicFree || (doc.owner === req.user) || (doc.user_read && doc.user_read.indexOf(req.user) >= 0)
-        })
+        const scope = { collection: req.call_collection, user: req.user, publicFree: req.publicFree }
+        const authorizedDocs = sresults.response.docs.filter((doc) => isDocVisible(doc, scope))
 
         if (authorizedDocs.length > 0) {
           sresults.response.docs = authorizedDocs
@@ -219,3 +251,9 @@ module.exports = function (req, res, next) {
       return streamQuery(req, res, next)
   }
 }
+
+// Exported so routes/dataType.js's /fields endpoint can read a collection schema
+// through the same configured client (TLS, agents, SOLR_REQUEST_TIMEOUT_MS) rather
+// than building a second one that would drift.
+module.exports.makeSolrClient = makeSolrClient
+module.exports._streamSizing = streamSizing

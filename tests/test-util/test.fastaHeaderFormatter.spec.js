@@ -137,7 +137,9 @@ describe('fastaHeaderFormatter', function () {
         product: 'Test'
       })
 
-      assert.match(header, /^>feat1 Test/)
+      // The id zone is closed with its delimiter (`>feat1|`), as in real headers such as
+      // `>accn|CP002871| description`; this used to expect the pre-formatter `>feat1 Test`.
+      assert.match(header, /^>feat1\| Test/)
       assert.notInclude(header, 'undefined')
       assert.notInclude(header, 'null')
     })

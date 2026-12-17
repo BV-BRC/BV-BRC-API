@@ -14,7 +14,7 @@
 
 const assert = require('chai').assert
 const updatePerms = require('./update-genome-perms')
-const rp = require('request-promise')
+const axios = require('axios')
 const token = require('../config.json').token
 
 const DATA_API_URL = 'http://localhost:3001'
@@ -43,8 +43,6 @@ const CORES = [
 
 // default options for get requests
 const getOpts = {
-  resolveWithFullResponse: true,
-  json: true,
   headers: {
     'content-type': 'application/json',
     'authorization': token || ''
@@ -83,8 +81,8 @@ describe('Test Genome Permissions', () => {
     })
 
     it('should have correct permissions on genome core', function (done) {
-      rp.get(serverUrl, getOpts).then(res => {
-        let serverPerms = res.body[0]
+      axios.get(serverUrl, getOpts).then(res => {
+        let serverPerms = res.data[0]
 
         // verify permissions
         verifyPermissions(newPerms, serverPerms)
@@ -115,8 +113,8 @@ describe('Test Genome Permissions', () => {
     })
 
     it('should have no permissions on genome core', function (done) {
-      rp.get(serverUrl, getOpts).then(res => {
-        let serverPerms = res.body[0]
+      axios.get(serverUrl, getOpts).then(res => {
+        let serverPerms = res.data[0]
         assert.isObject(serverPerms, 'response is object')
         assert.deepEqual(serverPerms, {}, 'user_read and user_write do not exist')
 
@@ -214,8 +212,8 @@ describe('Test Genome Permissions', () => {
     })
 
     it('should still have no permissions on genome core', function (done) {
-      rp.get(serverUrl, getOpts).then(res => {
-        let serverPerms = res.body[0]
+      axios.get(serverUrl, getOpts).then(res => {
+        let serverPerms = res.data[0]
         assert.isObject(serverPerms, 'response is object')
         assert.deepEqual(serverPerms, {}, 'user_read and user_write do not exist')
         done()
@@ -289,8 +287,8 @@ describe('Test Bulk Permissions', () => {
           const serverUrl = DATA_API_URL +
           `/${core}?eq(genome_id,${id})&select(user_read,user_write)`
 
-          let prom = rp.get(serverUrl, getOpts).then(res => {
-            let serverPerms = res.body[0]
+          let prom = axios.get(serverUrl, getOpts).then(res => {
+            let serverPerms = res.data[0]
             verifyPermissions(newPerms, serverPerms)
           })
 
@@ -354,8 +352,8 @@ describe('Test Bulk Permissions', () => {
           const serverUrl = DATA_API_URL +
           `/${core}?eq(genome_id,${id})&select(user_read, user_write)`
 
-          let prom = rp.get(serverUrl, getOpts).then(res => {
-            let serverPerms = res.body[0]
+          let prom = axios.get(serverUrl, getOpts).then(res => {
+            let serverPerms = res.data[0]
             verifyPermissions(bigPerms, serverPerms)
           })
 
@@ -377,8 +375,8 @@ describe('Test Bulk Permissions', () => {
 function getGenomeIDs (numIDs) {
   const query = `?limit(${numIDs})&eq(public,false)&select(genome_id)&keyword(*)`
   const url = `${DATA_API_URL}/genome/${query}`
-  return rp.get(url, getOpts).then(res => {
-    return res.body.map(o => o.genome_id)
+  return axios.get(url, getOpts).then(res => {
+    return res.data.map(o => o.genome_id)
   })
 }
 
