@@ -229,7 +229,10 @@ sanitization of a hostile tag name; `/version` shape and route ordering. The sec
    ```
    Merging it runs `release-tag.yml`, which tags v2.0.0 and publishes the PR body as the
    release notes.
-4. **PR C, `lib/version.js` + `GET /version`** + tests + CLAUDE.md note.
+4. **PR C, `lib/version.js` + `GET /version`** + tests + CLAUDE.md note. Written. The optional `X-API-Version` header
+   was left out: `/version` answers the question, and the header would cost a CORS
+   `EXPOSED_HEADERS` change for little gain. Cloudflare accepts a `v`-prefixed User-Agent
+   (checked 2026-12-17), so the UA uses `describe` verbatim.
 5. **Cut `v2.0.0` on alpha** with the Release workflow (major; `package.json` 1.9.3 → 2.0.0)
    and merge its PR. The tag and its GitHub Release page land on alpha. Replace the generated
    release notes with `Docs/RELEASE_NOTES_alpha_to_master.md`. Alpha's `/version` shows

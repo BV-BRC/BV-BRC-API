@@ -198,6 +198,9 @@ app.use('/resources', express.static('public'))
 // Feature detection for clients; see lib/capabilities.js. Before the /:dataType/ mount,
 // which would otherwise 404 it as an unknown collection.
 app.get('/capabilities', require('./lib/capabilities').capabilitiesHandler)
+// Exactly what is running (release, tag, commit, start time); see lib/version.js.
+// Same reason for sitting above /:dataType/.
+app.get('/version', require('./lib/version').versionHandler)
 
 app.use('/health', function (req, res, next) {
   res.write(`OK (${pkgJSON.version})`)

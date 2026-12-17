@@ -678,6 +678,16 @@ async function main () {
     process.exit(1)
   }
   console.log(`Health: ${health.body.trim()}`)
+  // Which release this report is about. /version 404s on a deployment that predates it.
+  const ver = await request(args.endpoint, 'version', { timeout: 20000 })
+  let verLine = `(no /version: status ${ver.status})`
+  if (ver.status === 200) {
+    try {
+      const v = JSON.parse(ver.body)
+      verLine = `${v.version} (${v.tag || v.describe}, ${String(v.commit || '?').slice(0, 12)}${v.dirty ? ', DIRTY' : ''}, started ${v.started_at})`
+    } catch (e) { verLine = '(unparseable /version body)' }
+  }
+  console.log(`Version: ${verLine}`)
 
   if (wanted.includes('admission')) await checkAdmission(args.endpoint)
   if (wanted.includes('joins')) await checkJoins(args.endpoint)
