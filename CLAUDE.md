@@ -623,6 +623,7 @@ so it reaches queries, gets, enrichment, cross-collection and FASTA downloads, a
 - Redis server running
 - Test data loaded via `tests/load-test-solr.js` (fetches from `https://www.bv-brc.org/api`, override with `DATA_API_URL`). Note it sets `owner`/`public` but **never `user_read`** — set that field directly in Solr for permission-sharing fixtures.
 - Health check: `GET /health` returns "OK (version)"
+- `GET /version` (`lib/version.js`, resolved once at startup) returns `version` (package.json, set by the release workflows), `tag` (null unless HEAD is exactly a tag), `describe`, `commit`, `dirty`, `started_at`, `node`. Non-checkout deploys set `BVBRC_API_VERSION` / `BVBRC_API_COMMIT`. Mounted above `/:dataType/`; its gate (`tests/test-util/test.version.spec.js`) starts the real app in a child process, because a handler-level test passes even when the route is shadowed. `verify-protections.js` prints it at the top of every report.
 
 ### Two gotchas that produce silent, misleading failures
 
