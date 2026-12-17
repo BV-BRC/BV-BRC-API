@@ -6,6 +6,7 @@ const http = require('http')
 const Web = require('../web');
 const { isDocVisible } = require('../lib/permissionFilter')
 const { solrErrorMessage } = require('../lib/solrErrorMessage')
+const { solrRejectLine } = require('../lib/requestLogging')
 const { sanitizeUrl } = require('../lib/distributed/utils')
 const { ensureSortHasUniqueKey } = require('../lib/sortUniqueKey')
 // Streaming download page sizing (see _nextPageRows in lib/solrjs). The first page uses the
@@ -158,7 +159,8 @@ function querySOLR (req, res, next) {
         // Full detail to the log; a short JSON message to the client. This used to send the
         // whole Solr error object as text/html: Java classes, internal shard URLs, and for
         // some parse errors a kilobytes-long grammar dump. See lib/solrErrorMessage.js.
-        console.error(`[${(new Date()).toISOString()}] ${req.url}`, req.headers, results)
+        // One line, no headers: see solrRejectLine.
+        console.error(solrRejectLine(req, results))
         res.status(400).json({ status: 400, message: `Query rejected by the search backend: ${solrErrorMessage(results.error)}` })
         return
       } else {

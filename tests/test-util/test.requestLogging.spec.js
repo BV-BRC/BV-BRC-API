@@ -88,3 +88,46 @@ describe('redactUrl (access-log :url)', function () {
     assert.equal(redactUrl(u), u)
   })
 })
+
+describe('solrRejectLine', function () {
+  const { solrRejectLine } = require('../../lib/requestLogging')
+  const TOKEN = 'un=someone@patricbrc.org|tokenid=abc|sig=SECRETSIG'
+  const req = {
+    url: '/?eq(genome_id,1.2)&http_authorization=' + encodeURIComponent(TOKEN),
+    call_collection: 'genome_feature',
+    user: 'someone@patricbrc.org',
+    headers: { authorization: TOKEN, cookie: 'session=SECRETCOOKIE', 'x-request-id': 'grape-1' }
+  }
+  const results = { responseHeader: { status: 400 }, error: { code: 400, msg: 'undefined field foo\nline2' } }
+
+  it('is one line with no headers or token', function () {
+    const line = solrRejectLine(req, results)
+    assert.notInclude(line, '\n')
+    assert.notInclude(line, 'SECRETSIG')
+    assert.notInclude(line, 'SECRETCOOKIE')
+    assert.include(line, 'http_authorization=REDACTED')
+  })
+
+  it('records status, collection, user, rid and the Solr message', function () {
+    const line = solrRejectLine(req, results)
+    assert.include(line, 'status=400')
+    assert.include(line, 'collection=genome_feature')
+    assert.include(line, 'user=someone@patricbrc.org')
+    assert.include(line, 'rid=grape-1')
+    assert.include(line, 'msg="undefined field foo line2"')
+  })
+
+  it('caps a huge URL and tolerates a bare request', function () {
+    assert.isBelow(solrRejectLine({ url: '/?' + 'x'.repeat(100000) }, {}).length, 2700)
+    assert.match(solrRejectLine({}, undefined), /user=<unauth> rid=- msg="" url=$/)
+  })
+})
+
+// The site that dumped every header on a Solr 400 must stay a single string argument.
+describe('APIMethodHandler Solr-error logging', function () {
+  it('does not pass req.headers to console', function () {
+    const src = require('fs').readFileSync(require.resolve('../../middleware/APIMethodHandler'), 'utf8')
+    assert.notMatch(src, /console\.\w+\([^)]*req\.headers/)
+    assert.include(src, 'console.error(solrRejectLine(req, results))')
+  })
+})

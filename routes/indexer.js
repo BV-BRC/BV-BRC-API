@@ -214,7 +214,8 @@ Router.post('/:type', [
       debug('Begin parse')
       form.parse(req, function (err, fields, files) {
         if (err) {
-          console.error(`Unable to parse form: ${err}`, req)
+          // Never pass req to console: it carries the Authorization header.
+          console.error(`[${new Date().toISOString()}] indexer: unable to parse form: ${err} rid=${(req.headers && req.headers['x-request-id']) || '-'}`)
           res.error(`Unable to parse form: ${err}`)
           res.end(500)
           return
