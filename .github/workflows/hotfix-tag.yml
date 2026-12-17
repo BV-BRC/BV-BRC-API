@@ -1,0 +1,196 @@
+# Tag Hotfix: when a hotfix/vX.Y.Z PR merges into master, tag the merge commit,
+# publish a GitHub Release, and cherry-pick the fix (never the version bump) to alpha.
+#
+# Ported from BV-BRC-Web's hotfix-tag.yml. Differences: tags merge_commit_sha rather
+# than whatever master's tip is when the job runs; refuses fork branches; publishes a
+# Release; reads the Cherry-picked-from trailer from the PR body as well as the merge
+# commit (a merge commit's message carries only the PR title); no beta lane.
+
+name: Tag Hotfix
+
+on:
+  pull_request:
+    types: [ closed ]
+    branches: [ master ]
+
+jobs:
+  tag-hotfix:
+    if: >-
+      github.event.pull_request.merged == true &&
+      startsWith(github.event.pull_request.head.ref, 'hotfix/v') &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Tag the merge commit and publish the release
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          TAG="${HEAD_REF#hotfix/}"
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Branch $HEAD_REF does not name a vX.Y.Z version"; exit 1
+          fi
+          PKG=$(git show "$MERGE_SHA:package.json" | node -p "JSON.parse(require('fs').readFileSync(0,'utf8')).version")
+          if [ "v$PKG" != "$TAG" ]; then
+            echo "package.json at $MERGE_SHA is $PKG, branch says $TAG"; exit 1
+          fi
+          echo "version=$TAG" >> "$GITHUB_OUTPUT"
+
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            echo "Tag $TAG already exists; not moving it"
+          else
+            git tag -a "$TAG" -m "$PR_TITLE" "$MERGE_SHA"
+            git push origin "refs/tags/$TAG"
+          fi
+
+          printf '%s\n' "$PR_BODY" > "$RUNNER_TEMP/notes"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists"
+          else
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes"
+          fi
+
+  cherry-pick:
+    needs: tag-hotfix
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [ alpha ]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Cherry-pick to the target lane
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GIT_EDITOR: 'true'
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.tag-hotfix.outputs.version }}
+          MERGE_COMMIT: ${{ github.event.pull_request.merge_commit_sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          BRANCH="cherry-pick/hotfix-${VERSION}-${TARGET}"
+          git fetch origin "$TARGET"
+
+          # A hotfix often originated on alpha and was brought to master out of band,
+          # possibly adapted for the older lane. Patch-ids cannot detect that (the
+          # adapted commit is a different patch), so provenance is stated, not
+          # inferred:  Cherry-picked-from: <sha>  in the PR body or merge commit.
+          # If that commit is already an ancestor of the target, skip.
+          ORIGIN_SHA=$( { printf '%s\n' "$PR_BODY"; git log -1 --format=%B "$MERGE_COMMIT"; } |
+            sed -n 's/^Cherry-picked-from:[[:space:]]*\([0-9a-f]\{7,40\}\).*/\1/p' | head -1)
+          if [ -n "$ORIGIN_SHA" ] && git rev-parse --verify --quiet "${ORIGIN_SHA}^{commit}" >/dev/null &&
+              git merge-base --is-ancestor "$ORIGIN_SHA" "origin/${TARGET}"; then
+            echo "Hotfix ${VERSION} originated at ${ORIGIN_SHA}, already on ${TARGET}; skipping."
+            exit 0
+          fi
+
+          git checkout -B "$BRANCH" "origin/${TARGET}"
+
+          # -m 1 only for a real merge commit; squash/rebase merges have one parent.
+          PARENTS=$(git rev-list --parents -n1 "$MERGE_COMMIT" | wc -w)
+          if [ "$PARENTS" -gt 2 ]; then MAINLINE="-m 1"; else MAINLINE=""; fi
+
+          # shellcheck disable=SC2086
+          if git cherry-pick -x $MAINLINE "$MERGE_COMMIT"; then
+            echo "Cherry-pick applied cleanly."
+          elif [ -n "$(git diff --name-only --diff-filter=U)" ]; then
+            # The version bump must never propagate: resolve manifests for the target.
+            for f in package.json package-lock.json; do
+              if git diff --name-only --diff-filter=U | grep -qx "$f"; then
+                git checkout --ours -- "$f"
+                git add -- "$f"
+              fi
+            done
+            REMAINING="$(git diff --name-only --diff-filter=U)"
+            if [ -n "$REMAINING" ]; then
+              git cherry-pick --abort
+              echo "::error::Hotfix ${VERSION} conflicts with ${TARGET} in: $(echo "$REMAINING" | tr '\n' ' ')"
+              echo "Resolve by hand:"
+              echo "  git fetch origin && git checkout -b ${BRANCH} origin/${TARGET}"
+              echo "  git cherry-pick -x ${MAINLINE} ${MERGE_COMMIT}"
+              echo "  # resolve, then: git cherry-pick --continue && git push -u origin ${BRANCH}"
+              exit 1
+            fi
+            git cherry-pick --continue || git cherry-pick --skip
+          else
+            echo "Cherry-pick is empty: hotfix ${VERSION} is already on ${TARGET}."
+            git cherry-pick --skip || git cherry-pick --quit
+          fi
+
+          # Drop any version bump that applied without conflicting.
+          git checkout "origin/${TARGET}" -- package.json package-lock.json
+          if ! git diff --cached --quiet; then
+            git commit --amend --no-edit
+          fi
+
+          if git diff --quiet "origin/${TARGET}" HEAD; then
+            echo "Nothing to propagate to ${TARGET}; not opening a PR."
+            exit 0
+          fi
+
+          git push -u --force-with-lease origin "$BRANCH"
+          if [ -n "$(gh pr list --base "$TARGET" --head "$BRANCH" --state open --json number --jq '.[].number')" ]; then
+            echo "A PR for ${BRANCH} is already open; pushed the update to it."
+            exit 0
+          fi
+
+          {
+            echo "## Cherry-pick hotfix ${VERSION} to ${TARGET}"
+            echo
+            echo "Original PR: #${PR_NUMBER}"
+            echo "Merge commit: ${MERGE_COMMIT}"
+            echo
+            echo "The version bump is deliberately excluded: ${TARGET} is on its own, higher version line."
+            echo
+            echo "---"
+            echo "*Opened by the hotfix-tag workflow. Re-run CI by hand: a PR opened by the workflow token does not start it.*"
+          } > "$RUNNER_TEMP/cherry-pick-body"
+          gh pr create --base "$TARGET" --head "$BRANCH" \
+            --title "Cherry-pick: hotfix ${VERSION} to ${TARGET}" \
+            --body-file "$RUNNER_TEMP/cherry-pick-body"
+
+  delete-branch:
+    needs: [ tag-hotfix, cherry-pick ]
+    # The branch is merged, so deleting it is safe even if the cherry-pick failed.
+    if: always() && needs.tag-hotfix.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Delete the hotfix branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          REPO: ${{ github.repository }}
+        run: gh api -X DELETE "repos/$REPO/git/refs/heads/$BRANCH" || true

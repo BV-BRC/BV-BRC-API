@@ -1,0 +1,143 @@
+# Hotfix: cut a patch release on master (production) without waiting for alpha.
+#
+# Ported from BV-BRC-Web's hotfix.yml. Version = master's patch + 1 (or an explicit
+# X.Y.Z), and it must be strictly below alpha's version: master holds the lower
+# version line so a hotfix number can never collide with the next alpha release.
+# Opens hotfix/vX.Y.Z -> master; push the fix commits to that branch, then merge.
+# hotfix-tag.yml tags the merge, publishes the Release and cherry-picks to alpha.
+#
+# Inputs reach run scripts only through env: (enforced by check-workflows.js).
+
+name: Hotfix
+
+on:
+  workflow_dispatch:
+    inputs:
+      hotfix_message:
+        description: 'What is being fixed (becomes the PR body and the GitHub Release notes)'
+        required: true
+        type: string
+      version:
+        description: 'Explicit X.Y.Z, no leading v (optional; defaults to master patch + 1; must be below alpha)'
+        required: false
+        type: string
+
+concurrency:
+  group: hotfix
+  cancel-in-progress: false
+
+jobs:
+  create-hotfix:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: master
+          fetch-depth: 0
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Compute hotfix version
+        id: bump
+        env:
+          EXPLICIT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          MASTER_VERSION=$(node -p "require('./package.json').version")
+          ALPHA_VERSION=$(git show origin/alpha:package.json | node -p "JSON.parse(require('fs').readFileSync(0,'utf8')).version")
+          echo "master=$MASTER_VERSION alpha=$ALPHA_VERSION explicit=${EXPLICIT_VERSION:-<none>}"
+
+          # Versions go in as argv, never interpolated into the script body.
+          # No apostrophes inside: the script is one single-quoted shell word.
+          VERSION=$(node -e '
+            const [master, alpha, explicit] = process.argv.slice(1)
+            const parts = (v) => v.split(".").map(Number)
+            const cmp = (a, b) => {
+              const [x, y] = [parts(a), parts(b)]
+              for (let i = 0; i < 3; i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d }
+              return 0
+            }
+            const bump = (v) => { const p = parts(v); return [p[0], p[1], p[2] + 1].join(".") }
+            const version = explicit || bump(master)
+            // Strict three-part SemVer: npm silently mis-parses four-part versions.
+            if (!/^\d+\.\d+\.\d+$/.test(version)) {
+              console.error("Refusing to release " + version + ": not a three-part X.Y.Z version"); process.exit(1)
+            }
+            if (cmp(version, master) <= 0) {
+              console.error("Refusing to release " + version + ": not greater than master " + master); process.exit(1)
+            }
+            if (cmp(version, alpha) >= 0) {
+              console.error("Refusing to release " + version + ": alpha is at " + alpha + ".")
+              console.error("The hotfix version must be strictly below alpha so it cannot collide with the")
+              console.error("next alpha release. Bump alpha to a new line first (Release workflow, minor).")
+              process.exit(1)
+            }
+            process.stdout.write(version)
+          ' "$MASTER_VERSION" "$ALPHA_VERSION" "${EXPLICIT_VERSION:-}")
+
+          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null; then
+            echo "Tag v$VERSION already exists"; exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Write version and create the hotfix branch
+        env:
+          VERSION: ${{ steps.bump.outputs.version }}
+          HOTFIX_MESSAGE: ${{ inputs.hotfix_message }}
+        run: |
+          set -euo pipefail
+          # Written directly, not via `npm version`, which would re-derive its own bump.
+          node -e '
+            const fs = require("fs")
+            const version = process.argv[1]
+            for (const f of ["package.json", "package-lock.json"]) {
+              const raw = fs.readFileSync(f, "utf8")
+              const o = JSON.parse(raw)
+              o.version = version
+              if (o.packages && o.packages[""]) o.packages[""].version = version
+              const m = /^\{\n(\s+)/.exec(raw)
+              fs.writeFileSync(f, JSON.stringify(o, null, m ? m[1].length : 2) + "\n")
+            }
+          ' "$VERSION"
+
+          git checkout -b "hotfix/v$VERSION"
+          git add package.json package-lock.json
+          printf 'Hotfix v%s\n\n%s\n' "$VERSION" "$HOTFIX_MESSAGE" > "$RUNNER_TEMP/commit-msg"
+          git commit -F "$RUNNER_TEMP/commit-msg"
+
+      - name: Push the branch and open the PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.bump.outputs.version }}
+          HOTFIX_MESSAGE: ${{ inputs.hotfix_message }}
+        run: |
+          set -euo pipefail
+          git push -u origin "hotfix/v$VERSION"
+          {
+            printf '## Hotfix v%s\n\n%s\n\n---\n' "$VERSION" "$HOTFIX_MESSAGE"
+            echo "**Next steps:**"
+            echo "1. \`git fetch origin && git checkout hotfix/v$VERSION\`"
+            echo "2. Commit the fix and \`git push\`"
+            echo "3. Merge this PR when CI is green (re-run CI by hand: a PR opened by the workflow token does not start it)"
+            echo
+            echo "*After merging, v$VERSION is tagged, a GitHub Release is published with this text, and the fix is cherry-picked to alpha by PR.*"
+            echo
+            echo "### If this fix already exists on alpha"
+            echo
+            echo "Add the originating commit to this PR description as a trailer:"
+            echo
+            echo '```'
+            echo "Cherry-picked-from: <sha on alpha>"
+            echo '```'
+            echo
+            echo "The cherry-pick step then skips alpha. Without it the fix is applied backwards,"
+            echo "and if the master copy was adapted for this lane that reverts the adaptation on alpha."
+          } > "$RUNNER_TEMP/pr-body"
+          gh pr create --base master --head "hotfix/v$VERSION" \
+            --title "Hotfix v$VERSION" --body-file "$RUNNER_TEMP/pr-body"

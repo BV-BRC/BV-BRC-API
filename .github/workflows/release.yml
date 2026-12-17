@@ -1,0 +1,84 @@
+# Release: cut a new version on alpha.
+#
+# Dispatched by hand (Actions -> Release -> Run workflow). Bumps package.json with
+# `npm version`, pushes release/vX.Y.Z and opens a PR to alpha. Merging that PR runs
+# release-tag.yml, which tags the merge commit and publishes the GitHub Release.
+#
+# Modelled on BV-BRC-Web's release.yml, with one deliberate difference: inputs never
+# appear as ${{ }} inside a run script (check-workflows.js enforces this). They come in
+# through env:, so a release message containing quotes, backticks or $(...) is data.
+# See PLAN_RELEASE_VERSIONING.md.
+
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_type:
+        description: 'Version bump: patch, minor or major'
+        required: true
+        type: choice
+        options: [ patch, minor, major ]
+      release_message:
+        description: 'What changed in this release (becomes the PR body and the GitHub Release notes)'
+        required: true
+        type: string
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  bump-version:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: alpha
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Bump version and create the release branch
+        id: bump
+        env:
+          VERSION_TYPE: ${{ inputs.version_type }}
+          RELEASE_MESSAGE: ${{ inputs.release_message }}
+        run: |
+          set -euo pipefail
+          case "$VERSION_TYPE" in patch|minor|major) ;; *) echo "bad version_type: $VERSION_TYPE"; exit 1 ;; esac
+
+          npm version "$VERSION_TYPE" --no-git-tag-version
+          VERSION=$(node -p "require('./package.json').version")
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Refusing to release $VERSION: not a three-part X.Y.Z version"; exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null; then
+            echo "Tag v$VERSION already exists"; exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+          git checkout -b "release/v$VERSION"
+          git add package.json package-lock.json
+          printf 'Release v%s\n\n%s\n' "$VERSION" "$RELEASE_MESSAGE" > "$RUNNER_TEMP/commit-msg"
+          git commit -F "$RUNNER_TEMP/commit-msg"
+
+      - name: Push the branch and open the PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.bump.outputs.version }}
+          RELEASE_MESSAGE: ${{ inputs.release_message }}
+        run: |
+          set -euo pipefail
+          git push -u origin "release/v$VERSION"
+          {
+            printf '## Release v%s\n\n%s\n\n---\n' "$VERSION" "$RELEASE_MESSAGE"
+            printf '*Merging this PR tags the merge commit v%s and publishes a GitHub Release with the text above.*\n' "$VERSION"
+          } > "$RUNNER_TEMP/pr-body"
+          gh pr create --base alpha --head "release/v$VERSION" \
+            --title "Release v$VERSION" --body-file "$RUNNER_TEMP/pr-body"

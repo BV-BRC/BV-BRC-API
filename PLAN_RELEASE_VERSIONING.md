@@ -88,6 +88,24 @@ Differences from the website, both deliberate:
 - **No `beta` lane.** The API deploys only `alpha` and production. If a third lane appears,
   add it to the cherry-pick matrix.
 
+Further hardening applied in PR B (2026-12-17), each against a concrete failure in the
+website's copies:
+- **Tags go on `merge_commit_sha`,** not on whatever the branch tip is when the job runs. The
+  website's tag jobs check out `master` and tag `HEAD`, which is wrong if anything merges in
+  between.
+- **The tag must agree with `package.json` at that commit,** and must be `vX.Y.Z`; otherwise
+  the job fails rather than publishing a mislabelled tag. An existing tag is never moved.
+- **Fork branches are refused** (`head.repo.full_name == github.repository`). Otherwise a
+  fork PR whose branch is named `release/v9.9.9` would be tagged on merge.
+- **The `Cherry-picked-from:` trailer is read from the PR body too.** A merge commit's message
+  carries only the PR title, so on the website the trailer works only for squash merges.
+- **Each tag gets a GitHub Release** (`gh release create --verify-tag`) whose notes are the PR
+  body, i.e. the release or hotfix message.
+- **`concurrency` groups** keep two dispatches of the same workflow from racing.
+- **`actions/checkout@v7` and `actions/setup-node@v7`** (node24 runtimes; `ci.yml` too). v4
+  ran on the deprecated Node 20. setup-node v5/v6's breaking changes concern *automatic*
+  caching from a `packageManager` field; `ci.yml` sets `cache: npm` explicitly, so neither applies.
+
 Repository settings (checked 2026-12-17, **already in place**):
 - Settings → Actions → General → Workflow permissions: **read and write**
   (`default_workflow_permissions: write`), and **allow GitHub Actions to create and approve
@@ -191,8 +209,26 @@ sanitization of a hostile tag name; `/version` shape and route ordering. The sec
    `1.9.2`.
 2. **PR A, `ci.yml`** plus the workflow lint. Useful on its own, and it gates everything
    after it.
-3. **PR B, the release and tag workflows.** The repository's Actions settings already allow
-   this.
+3. **PR B, the release and tag workflows.** Written: `release.yml`, `release-tag.yml`,
+   `hotfix.yml`, `hotfix-tag.yml`. They can only be exercised once merged, because
+   `workflow_dispatch` reads the workflow from the branch it runs on.
+
+   **Catch for step 5: the default branch is `master`.** GitHub shows the "Run workflow"
+   button only for workflows present on the default branch, and `master` gets these files
+   only when #239 merges. Before then, try `gh workflow run release.yml --ref alpha
+   -f version_type=major -f release_message='…'`. If that 404s, cut v2.0.0 by hand. The
+   tag half still runs, because a `pull_request` workflow is read from the base branch
+   (`alpha`):
+   ```bash
+   git fetch upstream && git checkout -b release/v2.0.0 upstream/alpha
+   npm version major --no-git-tag-version          # 1.9.3 -> 2.0.0, lockfile too
+   git commit -am 'Release v2.0.0'
+   git push upstream release/v2.0.0                # the CANONICAL repo: fork branches are refused
+   gh pr create --repo BV-BRC/BV-BRC-API --base alpha --head release/v2.0.0 \
+     --title 'Release v2.0.0' --body-file Docs/RELEASE_NOTES_alpha_to_master.md
+   ```
+   Merging it runs `release-tag.yml`, which tags v2.0.0 and publishes the PR body as the
+   release notes.
 4. **PR C, `lib/version.js` + `GET /version`** + tests + CLAUDE.md note.
 5. **Cut `v2.0.0` on alpha** with the Release workflow (major; `package.json` 1.9.3 → 2.0.0)
    and merge its PR. The tag and its GitHub Release page land on alpha. Replace the generated
