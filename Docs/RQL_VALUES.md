@@ -1,15 +1,38 @@
 # RQL values: quoting and encoding rules
 
-**Status (2026-12-09; wildcards 2026-12-10; server fixes 2026-12-11):** the rules below are the
-**contract** clients should follow. The server defects that broke some characters even for
-clients following the rules (§7) are **fixed in the API**: alpha once that change is deployed,
-production after the alpha → master merge. **Detect it:** `GET /capabilities` lists
-`rql_strict_values` on a fixed API. Without it, §8 has the workarounds. Evidence: §9. Worked
-examples: §6. Verify a deployment with `node scripts/verify-rql-values.js <api-url>`.
+**Status (re-verified 2026-12-17):** the rules below are the **contract** clients should
+follow. The server defects that broke some characters even for clients following the rules (§7:
+D1–D7, plus the `genome(keyword())` join and raw Solr error dumps) are fixed in the API:
+
+| deployment | state | how verified |
+|---|---|---|
+| **alpha** (`a1bcc8c8`) | **fixed, deployed** | `verify-rql-values.js`: ALL OK; `/capabilities` lists `rql_strict_values` |
+| **production** (master `6397c6cf`) | **not fixed** until the alpha → master merge (BV-BRC-API #239) | same script: 10 failures; `/capabilities` itself 404s |
+
+**Detect it:** `GET /capabilities` lists `rql_strict_values` on a fixed API. A 404 from
+`/capabilities` also means an unfixed API. Without the capability, §8 has the workarounds.
+Evidence: §9. Worked examples: §6. Verify a deployment with
+`node scripts/verify-rql-values.js <api-url>`.
+
+**Clients:** the BV-BRC website's `alpha` branch follows these rules. It uses one encoder,
+`public/js/p3/util/rqlValue.js`, at 584 call sites in 102 files, and its audit reports no flagged
+sites left (BV-BRC-Web #1653, #1658). It carries no double-encoding workarounds (§8).
+
+**Deployment order, website vs API merge: together, or the API first, never the website first.**
+- Strictly encoded values hit D1 on an unfixed API: a value containing parentheses gets a 400
+  or zero rows.
+- The production website (`master`, 2026-11-11) does not use `rqlValue` and has no
+  double-encoding workarounds, so the fixed API breaks no workaround of its own. What changes
+  is D6: a bare `'` in one of its GET queries, which today silently returns every row, gets a
+  400 instead.
 
 Two related capabilities: **`rql_exact`** means the server has `exact()` for whole-value
 equality (§4, `Docs/RQL_EXACT.md`; on alpha, verified live 2026-12-10). **`rql_strict_range`**
 means `gt`/`ge`/`lt`/`le` have their mathematical meaning (§6.5, `Docs/RQL_RANGE_OPERATORS.md`).
+Alpha runs with `rql.strictRangeOperators` on: `verify-range-operators.js --expect=strict`
+passed 2026-12-17, and the website alpha uses `between()` for inclusive bounds (155 call
+sites). Production keeps the legacy swapped brackets until the merge, and the switch stays off
+there until the production website uses `between()`.
 
 Read this before building RQL in any client: website, CLI, scripts, Copilot tooling. Most
 "RQL quoting" problems come from mixing up the two independent levels below.
@@ -392,7 +415,7 @@ stripped by the `string_ci` analyzer and does nothing. It looks like a working p
 isn't, so don't offer it as one, and don't offer it as a workaround for anything. Unquoted, the
 value has spaces, so it is not a pattern at all (A5).
 
-## 7. Server-side defects (fixed 2026-12-11)
+## 7. Server-side defects (fixed 2026-12-11; deployed to alpha, not yet production)
 
 **D1. `ExpandingQuery` re-encodes values with `encodeURIComponent`.**
 `RQLQueryParser` passes every query through `ExpandingQuery.ResolveQuery`, which parses the RQL,
@@ -473,7 +496,9 @@ keeping only the actionable part. The full error still goes to the server log.
   rules apply inside the quotes). Verified: correct count for the parenthesised example.
 - **Do not double-encode parentheses** to get past D1. `in(f,("…%2528…"))` returned the right
   rows only because it cancelled the D1 decode, and it **breaks on a fixed API**. Check
-  `/capabilities` for `rql_strict_values` instead.
+  `/capabilities` for `rql_strict_values` instead. (The website alpha has none left; a search for
+  `%2528` finds only unrelated numbers.)
+- **As of 2026-12-17 these workarounds are needed only against production**, until the merge.
 - **Quote everything (A1).** That alone removes the over-matching and the match-everything case.
 
 ## 9. Evidence
@@ -485,7 +510,14 @@ The tables below are the **before** measurements, on alpha without the §7 fixes
 - wildcards were unchanged;
 - the 806-genome `genome()` join was counted correctly and rewritten to `{!terms}`.
 
-The same script against unfixed alpha reports 7 failures.
+The same script against unfixed alpha reported 7 failures.
+
+**Re-run 2026-12-17:**
+- alpha (`a1bcc8c8`, fixes deployed): **ALL OK**. That covers every character class for `eq` and
+  `in`, the wildcards, `genome(keyword())` across collections, short JSON Solr errors, and the
+  806-genome join (1,210 rows, rewritten to `{!terms}`).
+- production (master): **10 failures**, including raw HTML "A Database Error Occured" Solr
+  dumps and a 400 on the quoted multi-word `genome()` join.
 
 Measured on alpha 2026-12-09 with real `genome_feature.product` values from H37Rv (83332.12),
 E. coli K-12 (511145.12) and P. aeruginosa PAO1 (208964.12), comparing the API's count with the
@@ -504,7 +536,7 @@ values:
 | `!` | `hypothetical! protein` (constructed) | 400 `Illegal character in query string encountered !` |
 | colon | `FIG006045: Sigma factor, ECF subfamily` | 9: the 8 exact plus one longer product containing the phrase (§4) |
 
-The harness that produced this will become a regression test when the fixes land.
+The harness that produced this is now `scripts/verify-rql-values.js`.
 
 ## 10. For API developers
 
