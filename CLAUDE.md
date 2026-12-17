@@ -1916,6 +1916,22 @@ Both join from the `genome` collection to other collections via `genome_id`. The
 
 Broad taxon joins (e.g., `taxon_lineage_ids:2` = all Bacteria) generate 57-93M match DocSets per shard and have caused JVM OOM crashes on data nodes. See `crash-analysis-2026-06-25.md` and `PLAN_SOLR_OVERLOAD_PROTECTION.md` for full analysis and mitigation plan.
 
+### Join resolution must include the caller's private genomes (fixed 2026-12-17)
+
+`JoinResolution`'s genome lookups are anonymous internalQuery calls, i.e. `public:true`, but
+the join they replace matches every genome and leaves visibility to the outer permission
+fq. Resolving to the public set alone dropped a logged-in user's private genomes from every
+rewritten join (owner taxon query 10,344 -> 5,334 features locally), and from sliced
+(`batchedDownloads`) downloads, whose target query was anonymous too. Now: public lists
+(shared cache) union `queryGenomePrivate` (`*:* -<anonymous fq>` as the caller, per-user
+cache); the sliced walk is caller-scoped. **Any new resolver lookup must take the same
+union.** Gate: `tests/test-util/test.join-private-and-live.spec.js`.
+
+**The taxon rewrite picks the smaller list.** Since 2026-12 most influenza is deprecated
+(Influenza A 1,982,744 deprecated vs 371,637 live), which blew `exclusionMaxIds` and refused
+the whole influenza A lineage. When live < deprecated it sends the live ids as a positive
+`{!terms f=genome_id}` list (`inclusionMaxIds`, default 400,000; Orthomyxoviridae needs ~440k).
+
 ### Planned fix: local join resolution
 
 Replace the Solr cross-collection join with API-side resolution, rewriting joins as
