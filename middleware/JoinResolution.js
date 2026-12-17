@@ -38,18 +38,63 @@ const { resolveJoins, findJoins, JoinTooBroadError } = require('../lib/joinResol
 const BatchedJoinStream = require('../lib/BatchedJoinStream')
 const Config = require('../config')
 const { internalQuery } = require('../lib/internalQuery')
+const { buildPermissionFq } = require('../lib/permissionFilter')
+const { publicFree: DEFAULT_PUBLIC_FREE } = require('./PublicDataTypes')
 
 /**
  * Genome lookup used to count and resolve a join's filter.
  *
- * Deliberately anonymous (`user: undefined`), matching what the join it replaces does:
- * `{!join fromIndex=genome}` matches genomes irrespective of permission, and private data
- * stays protected by the permission fq DecorateQuery already put on the outer query. See
- * the header of lib/joinResolver.js for why adding a filter here would be a correctness
- * regression rather than a security improvement.
+ * ANONYMOUS (`user: undefined`), so internalQuery scopes it to what an anonymous caller
+ * sees (`public:true`, narrowed by hiddenPublicTaxa, widened by publicOwners). That makes
+ * the resolver's big lists shareable across callers. It is NOT the whole answer for a
+ * logged-in caller: the join being replaced matches every genome, so their private genomes
+ * come from makePrivateGenomeQuery below and are merged in by lib/joinResolver.js.
+ * (An earlier comment here said this lookup was "irrespective of permission". It never
+ * was, and the private genomes of logged-in users silently dropped out of every rewritten
+ * join until 2026-12-17.)
  */
 function makeGenomeQuery (req) {
   return makeCollectionQuery(req, 'genome')
+}
+
+/**
+ * The caller's genomes beyond the anonymous set: `*:* -(<anonymous fq>)` run with the
+ * caller's identity, i.e. visible to them and not to an anonymous caller. Exact under
+ * hiddenPublicTaxa and publicOwners because it negates the very fq the anonymous lookup
+ * uses. Undefined for an anonymous caller.
+ */
+function makePrivateGenomeQuery (req) {
+  if (!req || !req.user) return undefined
+  const anonFq = buildPermissionFq({ collection: 'genome', user: undefined, publicFree: req.publicFree || DEFAULT_PUBLIC_FREE })
+  if (!anonFq) return undefined // genome publicFree: nothing is private
+  const notAnon = '&fq=' + encodeURIComponent(`*:* -${anonFq}`)
+  return function query ({ query: q }) {
+    return internalQuery({
+      collection: 'genome',
+      query: q + notAnon,
+      queryType: 'solr',
+      user: req.user,
+      requestId: req && req.requestId
+    })
+  }
+}
+
+/**
+ * Caller-scoped lookup for the sliced download walk, which has no cache to share. Used for
+ * BOTH its genome walk and its target query: the target query already carries the caller's
+ * permission fq in `extraFq`, and an anonymous internalQuery would AND `public:true` on top,
+ * dropping the caller's private rows even when their genomes were walked.
+ */
+function makeCallerCollectionQuery (req, collection) {
+  return function query ({ query: q }) {
+    return internalQuery({
+      collection,
+      query: q,
+      queryType: 'solr',
+      user: req && req.user,
+      requestId: req && req.requestId
+    })
+  }
 }
 
 /** Same, against `taxonomy`, for the taxon-subtree rewrite. */
@@ -163,8 +208,8 @@ function attachBatchedJoinStream (req, res, err) {
   const maxRows = Number.isFinite(rowsParam) && rowsParam > 0 ? rowsParam : undefined
 
   const stream = new BatchedJoinStream({
-    queryGenome: makeGenomeQuery(req),
-    queryTarget: makeCollectionQuery(req, req.call_collection),
+    queryGenome: makeCallerCollectionQuery(req, 'genome'),
+    queryTarget: makeCallerCollectionQuery(req, req.call_collection),
     genomeFilter: join.filter,
     toField: join.toField,
     extraFq,
@@ -199,6 +244,8 @@ module.exports = function JoinResolution (req, res, next) {
 
   resolveJoins(req.call_params[0], {
     queryGenome: makeGenomeQuery(req),
+    queryGenomePrivate: makePrivateGenomeQuery(req),
+    scopeKey: req.user ? `user:${req.user}` : 'public',
     queryTaxonomy: makeTaxonomyQuery(req),
     filterCache: resolveFilterCacheHint(req),
     collection: req.call_collection
